@@ -1,0 +1,11 @@
+version: 1
+name: trial_csv
+source_kind: imu_text
+id: imu0
+encoding: utf-8
+delimiter: ','
+header: true
+columns: [timestamp_ns, ax, ay, az, gx, gy, gz]
+units: {timestamp_ns: ns, acceleration: 'm/s^2', angular_velocity: rad/s}
+clock_id: test_clock
+invalid_rows: fail

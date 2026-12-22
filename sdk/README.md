@@ -1,0 +1,36 @@
+# SlamBin SDK 1.0.0 · 文件协议 1.1
+
+独立 C++17 库。源码接入用 add_subdirectory(sdk)。安装接入用 find_package(SlamBin 1 CONFIG REQUIRED)。默认编译 SlamBin::reader、SlamBin::writer 和 SlamBin::replay。可关闭 SBIN_REPLAY 或 SBIN_TESTS，通过 SBIN_EIGEN、SBIN_OPENCV、SBIN_PCL 开启各桥接。回放示例见 [有序交付](examples/ordered.cpp) 和 [算法输入](examples/algorithm.cpp)。详细接口、预算、时钟和验证范围见 [使用指南](../docs/GUIDE.md)。
+
+只读链接 SlamBin::reader，写入链接 SlamBin::writer，后者公开传递读取库。构建开关 SBIN_IMAGES、SBIN_CLOUD、SBIN_EXAMPLES、SBIN_WRITER。读取示例见 [replay.cpp](examples/replay.cpp) 和 [原始接入指南](SlamBinSDK_接入指南.md)。Reader::nearest(id,t,tolerance) 返回可选记录，容差含边界，等距取较早时间，再取最小 ordinal。
+
+Writer 使用示例见 [测试](tests/writer.cpp)。add 返回槽号，metadata 包含 source_topic、source_type、source_encoding、clock_id、time_source。append 传入严格递增的原始 ordinal、选择时间、可选 Header 和记录时刻、Livox timebase、原样字节和本帧完整 layout。字节只需在调用期间有效。finish 封存、校验、提交并返回总数，不覆盖目标。cancel 或析构清理未提交临时文件。单生产者使用，跨线程取消通过构造时传入的回调。关闭解码组件后不能封存需要该组件校验的流。
+
+[构建、Windows 验收与限制](../docs/PROGRESS.md) · [磁盘协议](docs/SlamBin_v1.1.md)
+
+
+## 传感器与算法输入
+
+[字段访问](include/slambin/fields.hpp) 提供 CloudFields，构造时保留 Cloud.points 的所有权。get 按字段及元素读取未对齐或大端数据，absoluteTime 返回可选纳秒值和不可用原因。Livox 使用 timebase 加 offset_time。toPcl 保留原始 PCLPointCloud2 字段和填充，projectXYZI 返回类型化点云及损失清单。将 reflectivity 用作第四列需要显式传名。
+
+[融合输入接口](include/slambin/estimators.hpp) 与 [独立示例](examples/fusion.cpp) 按 Roles 配置 IMU、相机 ID 和 LiDAR。deliver 在回放前校验通道类型、时钟和相机 ID，按模板参数选择需要的通道。VinsFusion 调用 inputIMU、inputImage，FastLio 调用 inputIMU、inputScan，PaLvio 调用三者。摄像头分别交付，立体配对、初始化、标定和队列由接收器管理。回调返回 false 可停止。异步消费应保存带 owner 的图像或点云。
+
+coverPointTimes 默认关闭。仅当点时间与通道共享时钟、字段语义明确时启用。示例开启此项并读取全部有效点时间边界，缺少逐点时间时拒绝运行。区间仅表明点覆盖，无物理扫描起止推断。队列按源事件入队顺序交付，默认预算 256 MiB、上限 4096 条。缺前置 IMU 的条目计数并交付，末尾缺后继的条目仍等待，调用方按算法策略处理。仅验证输入接口。
+
+## Windows 可选桥接
+
+发行包默认的 CMake 目标不依赖 PCL、Eigen 或 OpenCV。使用源码工程开启 SBIN_PCL、SBIN_EIGEN、SBIN_OPENCV，链接 SlamBin::pcl、SlamBin::eigen、SlamBin::opencv。PCL 使用点类型和容器头文件，需提供 Boost、Eigen3 与 PCL 的包含目录。tools/prepare_pcl.py 校验并提取已锁定的 Windows PCL 1.15.1 头文件。对应包使用 SBIN_PCL_EIGEN_ALIGNMENT=32，其他发行版按自身 Eigen 对齐要求配置。配置示例中的 CMAKE_PREFIX_PATH 还需包含工程编解码库依赖。
+
+```powershell
+cmake -S sdk -B build/sdk-plus -A x64 -DSBIN_PCL=ON -DSBIN_PCL_EIGEN_ALIGNMENT=32 -DSBIN_EIGEN=ON -DSBIN_OPENCV=ON "-DCMAKE_PREFIX_PATH=$env:CMAKE_PREFIX_PATH;$PWD/build/pcl/Library"
+cmake --build build/sdk-plus --config Release
+ctest --test-dir build/sdk-plus -C Release --output-on-failure
+```
+
+
+## 大文件与取消
+
+Reader 对超过 256 MiB 的文件使用负载窗口，内部保留最多 8 个 16 MiB 窗口，索引独立寻址。外部持有的 Bytes 可在窗口淘汰及 Reader 销毁后继续使用。持有大量借用对象或超大帧时，进程工作集可以超过缓存大小。独立游标可并发取数，复用同一个游标需由调用者串行化。Reader::verifyInterruptible(full, cancelled) 在检查点调用取消回调，返回 true 中止并抛出异常。full 为 true 时包含语义解码。无回调的 verify 和 verifyFull 继续可用。
+
+开启图像支持后，Record::restoredJPEG() 可取得原始 JPEG 或从可逆 JXL 恢复的 JPEG 字节。restoreJPEG(bytes, layout) 只接受 jpeg_restore 模式的 JXL，不分配像素图。需要检查像素时另用 image() 或 decodeImage。以上接口不改变磁盘格式。
+

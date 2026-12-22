@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "clock_id": "test_clock",
+  "sources": [
+    {
+      "source_id": "part0",
+      "path": "../out/slice0.sbin"
+    },
+    {
+      "source_id": "part1",
+      "path": "../out/slice1.sbin"
+    }
+  ],
+  "output": "../out/merged.sbin"
+}

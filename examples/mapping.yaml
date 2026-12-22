@@ -1,0 +1,49 @@
+version: 1
+name: trial_multisensor
+match: exact_topic_and_normalized_type
+default_enabled: false
+on_conflict: require_review
+defaults:
+  clock_id: test_clock
+  time_source: header
+  on_missing_time: error
+  zero_policy: keep_and_flag
+channels:
+  - topic: /rig/imu_raw
+    type: sensor_msgs/msg/Imu
+    id: imu0
+    kind: imu
+    enabled: true
+    units: {acceleration: 'm/s^2', angular_velocity: rad/s}
+  - topic: /front/mono
+    type: sensor_msgs/msg/Image
+    id: cam0
+    kind: image
+    enabled: true
+    codec: preserve
+  - topic: /right/compressed
+    type: sensor_msgs/msg/CompressedImage
+    id: cam1
+    kind: image
+    enabled: true
+    codec: preserve
+  - topic: /roof/points
+    type: sensor_msgs/msg/PointCloud2
+    id: lidar0
+    kind: cloud
+    enabled: true
+    layout:
+      point_step: 24
+      fields: [[x, f32, 0, 1], [y, f32, 4, 1], [z, f32, 8, 1], [intensity, f32, 12, 1], [ring, u16, 16, 1], [time, u32, 20, 1]]
+    semantic: {x: x, y: y, z: z, intensity: intensity, ring: ring, time: point_time}
+    point_time: {field: time, unit: ns, kind: relative, base: header}
+  - topic: /solid/cloud
+    type: livox_ros_driver2/msg/CustomMsg
+    id: lidar1
+    kind: cloud
+    enabled: true
+    semantic: {x: x, y: y, z: z, reflectivity: reflectivity, line: ring, tag: tag, offset_time: point_time}
+    point_time: {field: offset_time, unit: ns, kind: relative, base: timebase, base_unit: ns}
+  - topic: /trial/note
+    type: std_msgs/msg/String
+    enabled: false

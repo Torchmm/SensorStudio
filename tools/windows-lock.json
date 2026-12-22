@@ -1,0 +1,34 @@
+{
+  "libbrotlicommon-1.2.1-hf02afa3_1.conda": {
+    "sha256": "ed187235399123ab072168af25ecf8be23f6d1e513a007c35b8bd2942d12eb8d",
+    "url": "https://conda.anaconda.org/conda-forge/win-64/libbrotlicommon-1.2.1-hf02afa3_1.conda"
+  },
+  "libbrotlidec-1.2.1-h84f9c24_1.conda": {
+    "sha256": "55a5c6ed5b70f92abee4761462b79179ddfd8aed79594bcc7dfd1e7eb6db6be3",
+    "url": "https://conda.anaconda.org/conda-forge/win-64/libbrotlidec-1.2.1-h84f9c24_1.conda"
+  },
+  "libbrotlienc-1.2.1-he2a975b_1.conda": {
+    "sha256": "09fb371c65cea8a0b81870dd08d012b5280ce85ef614293641dd0c748897bdc1",
+    "url": "https://conda.anaconda.org/conda-forge/win-64/libbrotlienc-1.2.1-he2a975b_1.conda"
+  },
+  "libhwy-1.4.0-h2419aca_2.conda": {
+    "sha256": "1025cfd41fde07c7b99020ac0e177bf20b2b95c9268b0d27a6b016677333ec36",
+    "url": "https://conda.anaconda.org/conda-forge/win-64/libhwy-1.4.0-h2419aca_2.conda"
+  },
+  "libjxl-0.12.0-h932607e_4.conda": {
+    "sha256": "46de6b62086df9719fc67a9c642876cda849ad4d6602aa5bdf58602fcf7f92a1",
+    "url": "https://conda.anaconda.org/conda-forge/win-64/libjxl-0.12.0-h932607e_4.conda"
+  },
+  "yaml-cpp-0.8.0-h5112557_1.conda": {
+    "sha256": "643e9f439d6446c28e85f30b089e0fafbc937e57b7443f9e66d1dc2ef6bce6ff",
+    "url": "https://conda.anaconda.org/conda-forge/win-64/yaml-cpp-0.8.0-h5112557_1.conda"
+  },
+  "include/nlohmann/json.hpp": {
+    "sha256": "9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6",
+    "url": "https://raw.githubusercontent.com/nlohmann/json/v3.11.3/single_include/nlohmann/json.hpp"
+  },
+  "qtbase.7z": {
+    "sha256": "222cd79f8831a9156ce1d22a5fe3155c04b7da492f0f0b5ff2bc9ee176fc6e00",
+    "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_681/qt6_681/qt.qt6.681.win64_msvc2022_64/6.8.1-0-202411221531qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z"
+  }
+}

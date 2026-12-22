@@ -1,0 +1,11 @@
+* text=auto eol=lf
+# Keep protocol files and job templates byte-identical.
+/contracts/** -text
+/examples/** -text
+*.png binary
+*.jpg binary
+*.bin binary
+*.jxl binary
+*.bag binary
+*.sbin binary
+*.db3 binary

@@ -1,0 +1,82 @@
+name: SensorStudio
+on: [push, pull_request]
+jobs:
+  linux:
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build qt6-base-dev libqt6opengl6-dev libyaml-cpp-dev libsqlite3-dev liblz4-dev libbz2-dev libjxl-dev libjpeg-dev libpng-dev libzstd-dev nlohmann-json3-dev libeigen3-dev libopencv-dev
+      - run: |
+          python -m pip install -r apps/adapters/requirements.txt lz4 numpy Pillow imagecodecs zstandard
+          python tools/bootstrap_samples.py
+          python tools/check_pack.py
+          python tools/accept_product.py --self-test
+          cmake --preset linux -DSTUDIO_ROS_EXPORT_TESTS=ON -DSBIN_EIGEN=ON -DSBIN_OPENCV=ON
+          cmake --build --preset linux
+          ctest --preset linux
+          python tests/large_offsets.py build/linux/sensorstudio
+          cmake -S tests/sdk_consumer -B build/consumer -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/consumer -j 4
+          ctest --test-dir build/consumer --output-on-failure
+          for img in ON OFF; do
+            for pc in ON OFF; do
+              root="$PWD/build/sdk-$img-$pc"
+              cmake -G Ninja -S sdk -B "$root" -DSBIN_IMAGES=$img -DSBIN_CLOUD=$pc -DCMAKE_BUILD_TYPE=Release
+              cmake --build "$root" -j 3
+              ctest --test-dir "$root" --output-on-failure
+              cmake --install "$root" --prefix "$root/pkg"
+              cmake -S tests/sdk_consumer -B "$root/consumer" -DCONSUME_INSTALLED=ON -DSlamBin_DIR="$root/pkg/lib/cmake/SlamBin"
+              cmake --build "$root/consumer"
+              ctest --test-dir "$root/consumer" --output-on-failure
+            done
+          done
+      - name: Check C++ undefined behavior and SDK thread safety
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --preset linux -B build/ubsan -DSTUDIO_DESKTOP=OFF -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          cmake --build build/ubsan --parallel 2
+          UBSAN_OPTIONS=print_stacktrace=1 ctest --test-dir build/ubsan --output-on-failure
+          cmake -G Ninja -S sdk -B build/tsan -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer"
+          cmake --build build/tsan --parallel 2
+          TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/tsan -R '^(reader|writer|replay)$' --output-on-failure --no-tests=error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-sdk-${{ matrix.os }}
+          path: build/sdk-ON-ON/pkg/
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference="Stop"
+          $env:VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT
+          vcpkg install zlib libpng libjpeg-turbo zstd bzip2 lz4 sqlite3 opencv4 --triplet x64-windows
+          python -m pip install numpy Pillow imagecodecs zstandard lz4 -r apps/adapters/requirements.txt
+          python tools/bootstrap_samples.py
+          if($LASTEXITCODE){throw 'Generate samples'}
+          python tools/check_pack.py
+          if($LASTEXITCODE){throw 'Sample checks'}
+          python tools/prepare_win.py
+          $prefix="$PWD/build/deps;$PWD/build/deps/Library;$env:VCPKG_ROOT/installed/x64-windows"
+          $env:PATH="$PWD/build/deps/Library/bin;$PWD/build/deps/6.8.1/msvc2022_64/bin;$env:VCPKG_ROOT/installed/x64-windows/bin;$env:PATH"
+          $env:PYTHONUTF8="1"
+          cmake --preset windows -DSTUDIO_ROS_EXPORT_TESTS=ON
+          cmake --build --preset windows
+          ./tools/stage-win.ps1
+          ctest --preset windows
+          if($LASTEXITCODE){throw "CTest"}
+          ./tools/test-sdk.ps1 -Prefix $prefix

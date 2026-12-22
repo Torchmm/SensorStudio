@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "source": "../fixtures/trial_db3",
+  "mapping": "mapping.yaml",
+  "channels": [
+    "imu0",
+    "cam0",
+    "cam1",
+    "lidar0",
+    "lidar1"
+  ],
+  "output": "../out/compact.sbin",
+  "format": "slambin.v1.1",
+  "range": null,
+  "compression": {
+    "preset": "compact",
+    "allow_lossy_images": true,
+    "image": {
+      "codec": "jxl",
+      "mode": "lossy",
+      "distance": 3,
+      "keep_resolution": true,
+      "keep_all_frames": true,
+      "keep_timestamps": true
+    },
+    "cloud": {
+      "codec": "byte_shuffle_zstd",
+      "level": 3,
+      "store_raw_if_larger": true
+    },
+    "imu": {
+      "codec": "raw",
+      "layout": "<q6d"
+    }
+  },
+  "on_invalid": "fail",
+  "overwrite": false
+}

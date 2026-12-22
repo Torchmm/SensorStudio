@@ -1,0 +1,9 @@
+workers=1 imu=0 images=120 clouds=0 seconds=3.1184 total_images_per_sec=38.4813
+workers=4 imu=0 images=120 clouds=0 seconds=0.982588 total_images_per_sec=122.126
+workers=1 imu=0 images=120 clouds=0 seconds=3.30877 total_images_per_sec=36.2673
+workers=4 imu=0 images=120 clouds=0 seconds=1.06815 total_images_per_sec=112.344
+workers=1 imu=0 images=120 clouds=0 seconds=3.53396 total_images_per_sec=33.9563
+workers=4 imu=0 images=120 clouds=0 seconds=0.999335 total_images_per_sec=120.08
+workers=6 imu=0 images=120 clouds=0 seconds=0.673473 total_images_per_sec=178.181
+workers=6 imu=0 images=120 clouds=0 seconds=0.557853 total_images_per_sec=215.11
+workers=6 imu=0 images=120 clouds=0 seconds=0.59469 total_images_per_sec=201.786

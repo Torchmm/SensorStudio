@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "template": {
+    "version": 1,
+    "format": "slambin.v1.1",
+    "mapping": "mapping.yaml",
+    "channels": [
+      "imu0",
+      "cam0",
+      "cam1",
+      "lidar0",
+      "lidar1"
+    ]
+  },
+  "items": [
+    {
+      "source": "../fixtures/trial.bag",
+      "output": "../out/slice0.sbin",
+      "range": {
+        "mode": "relative_ns",
+        "start": "0",
+        "end_exclusive": "500000000"
+      }
+    },
+    {
+      "source": "../fixtures/trial.bag",
+      "output": "../out/slice1.sbin",
+      "range": {
+        "mode": "relative_ns",
+        "start": "500000000",
+        "end_exclusive": "1000000000"
+      }
+    }
+  ]
+}

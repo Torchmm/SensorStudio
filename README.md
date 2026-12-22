@@ -1,0 +1,47 @@
+# SensorStudio
+
+基于 C++17、Qt 6 Widgets 和 CMake 的多传感器数据工作台。支持导入 ROS 1 Bag、ROS 2 SQLite3 和独立传感器文件，映射话题、联动浏览、分析时间质量、比较压缩效果并导出 SlamBin 1.1。独立 C++ SDK 提供 Reader、Writer、Replay 和算法适配接口。
+
+[使用指南](docs/GUIDE.md) · [SDK](sdk/README.md) · [实测与限制](docs/RELEASE.md) · [验收矩阵](docs/ACCEPTANCE.csv) · [开发进度](docs/PROGRESS.md)
+
+本仓库只维护源码、构建配置和技术文档。测试样本可在全新检出目录生成，生成器会拒绝覆盖现有数据。
+
+## Windows 源码构建
+
+使用 Visual Studio 2022 x64 的 C++ 工具链、CMake 3.21+、Python 3.12 和 vcpkg。先将 VCPKG_ROOT 指向 vcpkg 根目录并确保 vcpkg 在 PATH 中。以下 PowerShell 命令会下载构建依赖。
+
+```powershell
+git clone https://github.com/Torchmm/SensorStudio.git
+Set-Location SensorStudio
+vcpkg install zlib libpng libjpeg-turbo zstd bzip2 lz4 sqlite3 opencv4 --triplet x64-windows
+python -m pip install numpy Pillow imagecodecs zstandard lz4 -r apps/adapters/requirements.txt
+python tools/bootstrap_samples.py
+python tools/check_pack.py
+python tools/prepare_win.py
+$env:PATH = "$PWD/build/deps/Library/bin;$PWD/build/deps/6.8.1/msvc2022_64/bin;$env:VCPKG_ROOT/installed/x64-windows/bin;$env:PATH"
+$env:PYTHONUTF8 = "1"
+cmake --preset windows -DSTUDIO_ROS_EXPORT_TESTS=ON
+cmake --build --preset windows
+./tools/stage-win.ps1
+ctest --preset windows
+./build/windows/Release/sensorstudio_gui.exe
+```
+
+打开 `fixtures/trial.bag` 或 `fixtures/trial_db3` 可体验导入和导出。生成的图像为测试图，不能用于现场性能验收。实采数据、构建目录、发布包和本机运行日志不入库。进度和验收表中的部分证据路径对应本地测试产物。Ubuntu 构建与独立 SDK 测试命令见 [CI 配置](.github/workflows/test.yml)。
+
+## 从这里开始
+
+- [全项目开发指导书](SensorStudio_SlamBin_Codex开发总任务书_V2.0.md) 为唯一产品任务入口。各章自带接口约束、测试与优先级。
+- 原始 HTML 原型和随包样本仅在离线开发包中提供。
+- [SlamBin 1.1 文件协议](contracts/SlamBin_v1.1.md) 与 [SDK 0.1 读取说明](sdk/SlamBinSDK_接入指南.md) 描述现有材料。接入本包时 SDK 源目录名为 sdk。
+- [参考工具说明](docs/REFERENCE_TOOLS.md) 列出 Python 环境、合成 Bag、静态图像与 .sbin 示例。
+- [交付基线](docs/BASELINE.md) 记录交付前的工具和参考测试，生产软件仍需开发。
+
+```sh
+python tools/check_pack.py
+python tools/accept_product.py --self-test
+```
+
+两条命令仅需 Python 3.10+ 标准库。完整 SDK 构建依赖请见指导书 §09.8。构建 CLI 后可运行 `python tools/accept_product.py --exe <实际可执行路径>`。
+
+源码版生成的 SHA256SUMS 用于校验本地生成的输入、模板、协议和 SDK 样本。开发过程中的源码和进度表可编辑。独立 SDK 保留自己的 fixtures 目录，便于单独构建和发布。
