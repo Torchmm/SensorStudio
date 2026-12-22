@@ -58,6 +58,10 @@ with tempfile.TemporaryDirectory() as tmp:
     print(json.dumps(data, indent=2))
     assert data["seeks"]==100 and data["updates"]>1 and data["errors"]==0
     assert data["imu_reads"]>0
+    assert 0 < data["update_p95_ms"] <= data["update_p99_ms"] <= data["update_max_ms"]
+    assert 0 <= data["updates_over_100ms"] <= data["updates_over_50ms"] <= data["updates"]
+    for kind in ("image", "cloud"):
+        assert 0 <= data[f"playback_{kind}_reads"] <= data[f"{kind}_reads"]
     if "inertial" in sys.argv[2] or "imu.csv" in sys.argv[2]:
         assert data["cloud_reads"]==data["image_reads"]==0
     print("PASS view benchmark elapsed",round(time.monotonic()-begin,3))

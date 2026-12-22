@@ -34,6 +34,10 @@ struct Source {
     vector<Chunk> chunks;
     unsigned cached = UINT32_MAX;
     Buffer cache;
+    // Optional, caller-owned. The normal single-chunk path stays allocation-free on hits.
+    using ChunkWindow = vector<std::pair<unsigned, Buffer>>;
+    ChunkWindow *playbackWindow = nullptr;
+    u64 chunkLoads = 0;
     bool compressed = false;
     std::shared_ptr<void> session;
     unsigned active = UINT32_MAX;

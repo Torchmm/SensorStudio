@@ -351,3 +351,15 @@ cmake --build --preset windows 及 ctest --preset windows --output-on-failure �
 ### workflow-package · Windows 工作台
 
 python tools/package_win.py dist/SensorStudio-Windows-Workflow 后执行 verify-dlls.ps1、tests/package_cli.py、verify-package.ps1 与 tests/parity.py。25 条命令源文件哈希不变，独立 SDK 消费端通过 5/5，桌面导出 517 条逐条一致。算法输入读取 field9.sbin 61,680 条，2 帧缺前置 IMU 覆盖，没有等待末尾 IMU 的帧。仅验证输入接口。[GTX 1050 Ti 单独复测](evidence/workflow-gpu-repeat.log) 100 次定位 P95 62.81 ms，10 秒 583 次界面更新，零解码错误。后续在 Windows 继续补本地消息定义与通用字段映射、模板冲突分类及四路独立相机并行试压。 [日志](evidence/workflow-package.log)
+
+### smooth-final · Windows 工作台
+
+本地项目已接入公开源码仓库 [Torchmm/SensorStudio](https://github.com/Torchmm/SensorStudio)，实采、离线原型、构建产物及本机证据留在本地。全新源码目录用 tools/bootstrap_samples.py 生成测试输入。本机验证 ROS 1、ROS 2 各 518 条，重新生成的 CDR 参考全量 517 条与裁剪 127 条逐字节匹配。未安装 imagecodecs，完整生成器的 JXL 部分与远端 CI 尚未验证。
+
+A09 增加按可见相机复用图像、合并超时刷新、ROS 1 Bag 最近数据块窗口，最多额外 8 块、12 MiB。cmake --build --preset windows 与 ctest --preset windows --output-on-failure 通过 32/32，54.65 秒。覆盖四画面同一时刻重复刷新不重新解码、六相机翻页、120 次切换与数据块淘汰字节核对。tests/desktop_scale.py 在 125%、150% 各通过七个界面，独立消费者一致性 517 条。Qt 离屏环境提示缺字体目录和部分窗口属性支持，未阻塞测试。
+
+tests/view_speed.py 使用 Windows OpenGL、GTX 1050 Ti、真实 Bag 与同源 field9.sbin，分别随机定位 100 次再连续播放 20 秒。[改前](evidence/smooth-base.log) → [改后](evidence/smooth-gpu.log) Bag 工作台更新 P99 34.35 → 32.12 ms，最大 200.51 → 81.70 ms，平均 52.42 → 62.13 次/秒，超过 50 ms 仍为 2 次。SlamBin 更新 P99 35.49 → 27.91 ms，最大 50.31 → 49.25 ms。改后两次均无解码错误。新建应用缓存，未隔离操作系统文件缓存，指标为控件接收更新间隔，非硬件呈现帧率。冷启动首次画面 16.21 秒，仍需优化。使用 rosbags 独立检查[原始 Header](evidence/smooth-header.log)，20 秒内相机 200 条、194 个不同时刻，6 个约 200 ms 间隔与 [.sbin 索引](evidence/smooth-source.log) 一致。保留原始时间与重复记录。后续复测高负载及长时播放。 [日志](evidence/smooth-final.log)
+
+### smooth-package · Windows 工作台
+
+Windows 本地预览包 SensorStudio-Windows-Smooth 已核对主程序与 Release 的 SHA-256 一致。tools/verify-dlls.ps1、tests/package_cli.py、tools/verify-package.ps1、tests/parity.py 和隔离 PATH 下的 Qt 离屏启动通过。25 条命令未改变输入哈希，独立 SDK 消费者 5/5，S09 桌面、CLI 与独立程序 517 条一致。sbin_fusion 读取现场 61,680 条记录，2 帧缺前置 IMU，未改动 SDK 交付顺序。 [日志](evidence/smooth-package.log)

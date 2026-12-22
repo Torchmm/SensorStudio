@@ -7,7 +7,7 @@ A05,缺时间、时间为零、多时钟域、同时间不同消息、负数、�
 A06,真实采样缺口与乱序，分别按 Header 和 record 分析,满足 §11.2 两套结果。事件定位读取同一 ordinal，前后原样展示。,PASS,Windows x64 MSVC 19.44,docs/evidence/detail-ui.log,时间域与源序号见 range-core.log、speed-rows.log。缓存与报告回归通过，选区与全段指标对照、单帧直方图见 detail-ui.log。
 A07,工具包参考文件 → SDK，产品导出 → Python 参考校验,双向互读。移走原 Bag 和缓存后重新打开，消息仍可查。,PASS,Windows x64 MSVC 19.44,docs/evidence/demo.log,两个输入全量和裁剪经 Python 逐条核对，独立消费者只接收 sbin
 A08,PNG、JPEG、16 位、Bayer、坏图、非连续序列、同名时间,无损像素/压缩负载正确，不能误算填充，不能覆盖同名帧。,PASS,Windows x64 MSVC 19.44,docs/evidence/images.log,已核对 JPEG、PNG、Mono16、Bayer、非连续时间、同时间、损坏拒绝和填充
-A09,单目、四目、IMU 单流、多雷达、关闭所有显示层,无固定 4 通道假定。关闭显示不改变转换数据。拖动不会出现旧任务回写。,PASS,Windows x64 MSVC 19.44,docs/evidence/workflow-final.log,125% 与 150% 七个界面及多路视图回归通过。原生显卡 100 次跳转与 10 秒回放见 workflow-gpu.log。
+A09,单目、四目、IMU 单流、多雷达、关闭所有显示层,无固定 4 通道假定。关闭显示不改变转换数据。拖动不会出现旧任务回写。,PASS,Windows x64 MSVC 19.44,docs/evidence/smooth-final.log,四路同帧复用、六相机两页、120 次切换及 125%/150% 七个界面通过。真实 Bag 和 .sbin 各定位 100 次并播放 20 秒，详见 smooth-gpu.log、smooth-header.log。
 A10,多卷、无索引、压缩、损坏、磁盘已满、导出重名、取消,恢复或报错路径可验证。原文件未改，未完成的结果未冒充成功。,PASS,Windows x64 MSVC 19.44,docs/evidence/disk-retry.log,临时 VHD 实际写满，错误码 5、无残留、源文件不变，重试 517 条。分卷、取消、损坏、重名见 m7.log、memory-build.log。
 A11,新进程与 CLI / GUI 同任务、重复执行、跨平台读回,同源记录、同序号、同结果及可核对统计，相同时间排序可复现。,BLOCKED,Windows x64 MSVC 19.44,docs/evidence/range-ui.log,Windows 错峰输入在默认、Header 和 record 三种时基下整包与单通道一致，另见 range-core.log、range-field.log。Linux 待测。
 A12,内存压力、随机 seek、仅 IMU、长时间播放与多次切换,提交 §10 实测表、峰值内存和解码计数。未执行项清楚标记。,PASS,Windows x64 MSVC 19.44,docs/evidence/endurance.log,基线 2 h、新版 1 h 零错误，新版随机定位 100 次 P95 49.14 ms、峰值 363.5 MiB，120 次切换。18.17 GB 全量、100.44 GB 逻辑裁剪及 IMU-only 见 RELEASE.md。未测 1080p+20万点组合和 10 GB NVMe 首屏。
@@ -25,7 +25,7 @@ S05,Writer 写入、取消、重复 finish、空间不足、坏帧和乱序任�
 S06,D2/D3 文件任意裁剪，重开后再次裁剪,所选 JXL 和点云存储负载逐条字节一致，原序号与可用属性保留，不引用被裁掉的覆盖记录,PASS,Windows x64 MSVC 19.44,docs/evidence/m3.log,D1-D3 二次裁剪逐字节比较、ordinal 与 overrides 子集
 S07,源码与安装包两种 CMake 接入，完整、纯 IMU、LIO、VIO 四种构建,正确传播库依赖、宏和头文件，独立程序无需 Qt、ROS、Python。没有功能的模块明确返回不支持或提供编译期能力检查,PASS,Windows x64 MSVC 19.44,docs/evidence/matrix.log,四种 SDK、源码及安装消费者均通过。镜像依赖由 CMAKE_PREFIX_PATH 提供
 S08,OpenCV 非连续图像、Eigen 六轴、PCL 大端与 Livox 字段,无悬空引用、丢字段或重复单位换算。明确选择的简化输出须给损失清单,PASS,Windows x64 MSVC 19.44,docs/evidence/win-pcl-full.log,PCL 1.15.1、Eigen、非连续 OpenCV 通过。Livox 反射率需显式投影，保留原始字段和损失清单。
-S09,真实 GUI 与 CLI 运行同一方案，交给独立消费程序,同一输入和策略下记录数、源序号、时间、解码语义与通道角色一致。无 UI 依赖,PASS,Windows x64 MSVC 19.44,docs/evidence/workflow-package.log,本轮便携包与独立 SDK 消费 5/5，桌面与 CLI 的 517 条逐条比对一致。PA-LVIO 类输入读取 61680 条，2 帧缺前置 IMU。
+S09,真实 GUI 与 CLI 运行同一方案，交给独立消费程序,同一输入和策略下记录数、源序号、时间、解码语义与通道角色一致。无 UI 依赖,PASS,Windows x64 MSVC 19.44,docs/evidence/smooth-package.log,Smooth 便携包与独立 SDK 消费 5/5，桌面与 CLI 的 517 条逐条比对一致。PA-LVIO 类输入读取 61680 条，2 帧缺前置 IMU。
 S10,四相机并行、单雷达、双雷达、纯 IMU、全流,对比单线程、2、4、6 线程，报告冷暖缓存、总吞吐、端到端耗时、P95、CPU、峰值内存和解码次数。注明线程过多引起的退化,PASS,Windows x64 MSVC 19.44,docs/evidence/cache-steady.log,操作系统文件级冷暖对照 120 组，5 类负载 × 4 种线程数，报告见 docs/PERFORMANCE.md，原始 cache-steady.csv。未清空设备缓存，暖读小帧 6 线程较单线程低 25.4%–55.4%。
 S11,大元数据、超大长度、截断、恶意字段数量、深嵌套、重复目录名,在资源分配前拒绝超限，错误带偏移和通道。对解析层运行模糊输入、ASan/UBSan 及可用平台的线程检查,NOT_RUN,Windows x64 MSVC 19.44,docs/evidence/stream-asan.log,MSVC ASan 25/25 和跨窗并发读取通过，61 个确定性变异。Ubuntu 的 UBSan 和 TSan 仅有配置，完整模糊输入测试未验收。
 S12,安装目录迁移、离线运行、从干净工程消费,交付包无开发机路径依赖，CI 产物在干净机器可用。记录实际设备与未覆盖目标,BLOCKED,Windows x64 MSVC 19.44,docs/evidence/stream-consumer.log,Windows 便携包路径迁移、下游构建 5/5、离线启动、运行库依赖核对通过。未覆盖干净主机、Linux、ARM64。

@@ -8,6 +8,37 @@ static int run(int argc, char **argv) try {
         return 2;
     Path dir = fs::u8path(argv[1]);
     auto mapping = yaml("examples/mapping.yaml");
+    // Exercise eviction and alternating IMU/video reads using real bag bytes.
+    {
+        Source::ChunkWindow cache;
+        Source bag("fixtures/trial.bag", {}, mapping);
+        require(!bag.chunks.empty(), "missing ROS chunk");
+        const auto original = bag.chunk(0);
+        // Slice the uncompressed fixture into distinct byte windows, leaving the
+        // file intact. Only chunk() is under test, not ROS message decoding.
+        const auto offset = bag.chunks.front().offset;
+        require(bag.chunks.front().codec == "none" && original.size() >= 12 * 1024,
+                "expected uncompressed trial bag");
+        bag.playbackWindow = &cache;
+        for (int i = 0; i < 12; ++i)
+            bag.chunks.push_back({offset + i * 1024, 1024, 1024, "none"});
+        auto check = [&](unsigned i) {
+            const auto &data = bag.chunk(unsigned(bag.chunks.size()) - 12 + i);
+            require(data.size() == 1024 &&
+                        std::equal(data.begin(), data.end(), original.begin() + i * 1024),
+                    "wrong cached bag bytes");
+            require(cache.size() <= 8, "unbounded playback cache");
+        };
+        auto before = bag.chunkLoads;
+        for (unsigned i = 0; i < 40; ++i)
+            check(i % 4);
+        require(bag.chunkLoads == before + 4, "reloaded an active bag chunk");
+        for (unsigned i = 4; i < 12; ++i)
+            check(i);
+        check(0);
+        require(bag.chunkLoads == before + 13, "expected reload after eviction");
+        std::cout << "PASS interleaved bag reads, byte equality and eviction" << std::endl;
+    }
     for (auto input : {"fixtures/trial.bag", "fixtures/trial_db3"}) {
         Source source(input, {}, mapping);
         auto plans = validate(source, mapping).at("channels");

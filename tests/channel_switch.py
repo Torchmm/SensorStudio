@@ -7,4 +7,4 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([sys.argv[2],"--view",f,tmp],check=True,timeout=120,
                    env=dict(os.environ,STUDIO_SWITCH_TEST="1"))
     assert (Path(tmp)/"page2.png").stat().st_size>4096
-    print("PASS six cameras on two pages, active frame click, IMU position, 120 switches, zero errors")
+    print("PASS six cameras on two pages, unchanged mosaic reuses four images, active frame click, IMU position, 120 switches, zero errors")

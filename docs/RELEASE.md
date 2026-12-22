@@ -2,9 +2,15 @@
 
 本次从 M0 顺序推进到 M9。核心导入、映射、转换、校验和独立读回已运行。验收矩阵 30 项中 24 项通过，4 项受阻，2 项未完成全部验证。当前仅供本地试用。
 
-当前包为 SensorStudio-Windows-Workflow。请从新版 bin 目录启动 sensorstudio_gui.exe。Fast 及更早的旧包保留在原目录。
+当前包为 SensorStudio-Windows-Smooth。请从新版 bin 目录启动 sensorstudio_gui.exe。Workflow 及更早的旧包保留在原目录。
 
-## 本次 Windows 更新
+## 本次播放更新
+
+- 连续播放按相机分别复用当前画面。避免同一帧重复解码和重绘。IMU 曲线与当前图像或点云读取不同的 Bag 数据块时，额外保留最多 8 块、12 MiB。解码期间到期的刷新请求合并到最新位置。
+- 在 GTX 1050 Ti 上对真实 Bag 与同源 .sbin 各随机定位 100 次，再播放 20 秒。Bag 界面更新最大间隔由 200.51 ms 降至 81.70 ms，仍有两次超过 50 ms。平均每秒更新 62.13 次。.sbin 最大间隔为 49.25 ms。两次测试均无解码错误。数据来自[更新前](evidence/smooth-base.log)和[本次复测](evidence/smooth-gpu.log)，衡量控件收到数据的间隔，未测显示器实际呈现时间。Windows 文件缓存状态和其他负载可能造成波动。
+- 在[原始 Bag 的相机时间戳](evidence/smooth-header.log)中，前 20 秒有 6 处约 200 ms 的间隔，转换后时间戳一致。当前时间轴按真实时间推进，遇到此类间隔会保持上一帧。SDK 和导出保留所有选中记录。
+
+## 上一版 Workflow 的 Windows 更新
 
 - 统一单通道和整包分析的相对区间起点。真实 field9.sbin 前 10 ms 在选定时间下均为 0 条 IMU，record 下均为 2 条。[现场文件复测](evidence/range-field.log)
 - 导出草稿在试压应用或取消时保留。两路 [0.5, 1) 秒 107 条，五路 127 条。[桌面回归](evidence/range-ui.log)
@@ -28,7 +34,7 @@
 
 | 目标 | 本轮状态 |
 |---|---|
-| Windows x64，MSVC 19.44，Qt 6.8.1 | C++17 Release 实测。Qt offscreen 和 Windows 原生 OpenGL 已实测，GTX 1050 Ti 着色器启动并显示真实数据，[125% 与 150% 离屏窗口尺寸](evidence/workflow-final.log) 通过，长时循环回放通过，跨屏待验收 |
+| Windows x64，MSVC 19.44，Qt 6.8.1 | C++17 Release 实测。Qt offscreen 和 Windows 原生 OpenGL 已实测，GTX 1050 Ti 着色器启动并显示真实数据，[125% 与 150% 离屏窗口尺寸](evidence/smooth-final.log) 通过，长时循环回放通过，跨屏待验收 |
 | 独立 CMake SDK 1.0.0，协议 1.1 | 四种构建均已测试。Windows 预览包含 Reader、Writer、Replay、算法输入示例和依赖的 Release 导入库 |
 | 可选桥接 | Eigen、OpenCV、PCL 1.15.1 独立构建 15/15。保留原始字段或显式投影 XYZI。详见 [桥接与算法输入](evidence/stream-bridges.log) 和 [安装后独立消费](evidence/win-bridge-consumer.log) |
 | Ubuntu 22.04 / 24.04 | 已提供 Ninja 预设和 CI 配置。当前机器没有 WSL 发行版或 Docker，未运行 Linux 构建 |
@@ -39,7 +45,7 @@
 
 | 验证 | 期望和结果 | 证据 |
 |---|---|---|
-| Windows 全量测试 | 本轮 32/32，70.14 秒。含读取、写入、回放、六种输入、导入、转换、布局、批处理、原生输出、损坏、诊断和 Qt | [最新 Release](evidence/workflow-final.log) · [跨 4 GiB](evidence/stream-final.log) |
+| Windows 全量测试 | 本轮 32/32，54.65 秒。含读取、写入、回放、六种输入、导入、转换、布局、批处理、原生输出、损坏、诊断和 Qt | [最新 Release](evidence/smooth-final.log) · [跨 4 GiB](evidence/stream-final.log) |
 | A01–A07、S09 | 两种 Bag 输入各发现 6 个话题。5 个选中流各输出 517 条，半秒选区各 127 条。GUI 和 CLI 按源序、时刻、字节和布局一致 | [独立校验](evidence/accept9.log) · [独立消费者](evidence/parity.log) |
 | A06 | Header 检出 1 次重复、1 次回跳、3 个可疑间隔，估计缺 6 条。记录时刻只检出 1 个可疑间隔，估计缺 3 条 | [Header](evidence/header.csv) · [记录时间](evidence/record.csv) |
 | A08、A09、A16、A17 | 四图像路用临时数据库复制实际样本的两个图像通道，合计 597 条。逐档验证时间、序号、二次裁剪和有损授权，另测填充、NaN、损坏输入 | [边界输入](evidence/images.log) · [多路布局](evidence/final9.log) |
@@ -101,7 +107,7 @@
 - 当前分析复用内存和本地磁盘缓存，超大输入分析的峰值仍需单独测量。16 位和 Bayer 保留原样，不做有损试压。外部 SLAM 仅验证输入接口。
 - 批量任务使用 JSON 清单，桌面任务菜单和 CLI 均可运行。检查点按成功作业恢复，中断的单作业从头重试。原生适配器只从 Bag 回写已知类型，QoS 等连接属性不迁移。
 
-在含空格的中文临时目录将源副本设为只读，按使用指南执行 25 条命令，全部成功，见 [CLI 运行记录](evidence/workflow-package.log)。
+在含空格的中文临时目录将源副本设为只读，按使用指南执行 25 条命令，全部成功，见 [CLI 运行记录](evidence/smooth-package.log)。
 
 ## 交付内容
 

@@ -263,6 +263,37 @@ const Buffer &Source::chunk(unsigned i) {
     if (i == cached)
         return cache;
     auto &c = chunks.at(i);
+    if (playbackWindow) {
+        // Keep a small working set for interleaved traces and video. Capacity (not
+        // just size) is charged so an oversized chunk cannot pin the entire budget.
+        auto &recent = *playbackWindow;
+        constexpr size_t limitBytes = 12u << 20;
+        Buffer hit;
+        size_t occupied = 0;
+        for (auto it = recent.begin(); it != recent.end();) {
+            if (it->first == i) {
+                hit = std::move(it->second);
+                it = recent.erase(it);
+            } else {
+                occupied += it->second.capacity();
+                ++it;
+            }
+        }
+        if (cached != UINT32_MAX && cache.capacity() <= limitBytes) {
+            while (recent.size() >= 8 || occupied + cache.capacity() > limitBytes) {
+                occupied -= recent.front().second.capacity();
+                recent.erase(recent.begin());
+            }
+            recent.emplace_back(cached, std::move(cache));
+            cached = UINT32_MAX;
+        }
+        if (!hit.empty()) {
+            cache = std::move(hit);
+            cached = i;
+            return cache;
+        }
+    }
+    ++chunkLoads;
     if (!input.is_open())
         input.open(path, std::ios::binary);
     auto &f = input;

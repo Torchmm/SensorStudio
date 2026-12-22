@@ -57,7 +57,7 @@ QImage thumbnail(Frame &f, bool full = false) {
                     a["step"].get<int>(), fmt);
     }
     if (full)
-        return im.copy();
+        return a["codec"] == "raw" ? im.copy() : im;
     return im.scaled(420, 170, Qt::KeepAspectRatio, Qt::SmoothTransformation).copy();
 }
 QImage plot(Source &src, const Topic &t, size_t row) {

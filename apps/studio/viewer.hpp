@@ -322,6 +322,7 @@ class Picture : public QLabel {
             return {};
         return first + u64(std::llround(std::clamp(fraction, 0., 1.) * (count - 1)));
     }
+    qint64 frameKey() const { return original.cacheKey(); }
     void setFrame(QImage image) {
         original = std::move(image);
         update();
@@ -765,10 +766,13 @@ class View : public QWidget {
     QFutureWatcher<vector<Tile>> watcher;
     int base = 0;
     u64 revision = 0, active = 0;
-    bool pending = false;
+    bool pending = false, tickDue = false;
+    std::function<void()> advancePlayback;
     TraceWindow traceWindow;
     u64 imageReads = 0, cloudReads = 0, failures = 0;
-    // Retain only the current camera and point cloud. Qt image/vector copies share storage.
+    // Only visible cameras participate. Qt images share storage with the display.
+    // The IMU trace reads ~150 samples ahead of the camera and LiDAR in a ROS bag.
+    Source::ChunkWindow playbackChunks;
     struct LastFrame {
         size_t lane = SIZE_MAX;
         u64 row = 0;
@@ -776,7 +780,8 @@ class View : public QWidget {
         Geometry xyz;
         QImage image;
     };
-    LastFrame lastCloud, lastImage;
+    LastFrame lastCloud;
+    std::map<size_t, LastFrame> lastImages;
     std::optional<std::pair<int, u64>> pinned;
     std::function<QImage(Source &, const Topic &, u64)> render;
     void refresh() {
@@ -805,8 +810,20 @@ class View : public QWidget {
         active = revision;
         pending = true;
         watcher.setFuture(QtConcurrent::run([this, shown, t, mode = color, density = step,
-                                             imuAxes = axes, axisMask = mask, exact = pinned] {
+                                             imuAxes = axes, axisMask = mask, exact = pinned,
+                                             playing = timer.isActive()] {
             QMutexLocker guard(io.get());
+            // Install the read window only for this operation, under the source lock.
+            QScopedValueRollback<Source::ChunkWindow *> window(
+                src.playbackWindow, playing ? &playbackChunks : nullptr);
+            if (!playing)
+                playbackChunks.clear();
+            for (auto it = lastImages.begin(); it != lastImages.end();) {
+                if (std::find(shown.begin(), shown.end(), it->first) == shown.end())
+                    it = lastImages.erase(it);
+                else
+                    ++it;
+            }
             vector<Tile> tiles;
             for (auto i : shown) {
                 auto &lane = timeline.lanes[i];
@@ -858,6 +875,7 @@ class View : public QWidget {
                                              ? std::min<u64>(301, topic.rows.size() - tile.first)
                                              : 0;
                         } else {
+                            auto &lastImage = lastImages[i];
                             if (lastImage.lane != i || lastImage.row != row) {
                                 ++imageReads;
                                 lastImage = {i, row, 0, 0, {}, render(src, topic, row)};
@@ -879,6 +897,7 @@ class View : public QWidget {
     }
     void pause() {
         timer.stop();
+        tickDue = false;
         play->setIcon(skin::symbol("play", QColor("#072e26")));
     }
 
@@ -891,7 +910,7 @@ class View : public QWidget {
     void halt() { pause(); }
 #ifdef STUDIO_UI_TEST
     void checkSwitching(QString dir, std::function<bool()> intact) {
-        ready = [this, dir, intact, stepNo = 0, expected = -1]() mutable {
+        ready = [this, dir, intact, stepNo = 0, expected = -1, reads = u64(0)]() mutable {
             auto click = [](Picture *image, QPointF pt) {
                 QMouseEvent down(QEvent::MouseButtonPress, pt, pt, Qt::LeftButton, Qt::LeftButton,
                                  Qt::NoModifier);
@@ -913,6 +932,20 @@ class View : public QWidget {
                 slider->setValue(slider->maximum() / 2);
                 mosaic->setChecked(true);
             } else if (stepNo == 2) {
+                if (!reads) {
+                    if (lastImages.size() != 4 || !imageReads) {
+                        QCoreApplication::exit(18);
+                        return;
+                    }
+                    reads = imageReads;
+                    --stepNo;
+                    refresh();
+                    return;
+                }
+                if (imageReads != reads) {
+                    QCoreApplication::exit(19);
+                    return;
+                }
                 if (cameraPages->count() != 2 || cameraPages->isHidden()) {
                     QCoreApplication::exit(13);
                     return;
@@ -954,13 +987,16 @@ class View : public QWidget {
     }
     void benchmark(QString dir, QElapsedTimer loading) {
         struct Stats {
-            QVector<double> seeks;
+            QVector<double> seeks, intervals;
+            qint64 last = 0;
+            std::map<size_t, std::pair<QString, qint64>> displayed;
+            double maxImageGap = 0, maxCloudGap = 0;
             QElapsedTimer watch;
             Json report;
             QRandomGenerator random{513};
             int updates = 0;
             bool playback = false;
-            u64 previous = 0;
+            u64 previous = 0, previousImages = 0, previousClouds = 0, previousChunks = 0;
         };
         auto stat = std::make_shared<Stats>();
         int duration = qEnvironmentVariableIntValue("STUDIO_BENCH_MS");
@@ -993,11 +1029,29 @@ class View : public QWidget {
                 r["p95_ms"] = v[94];
                 stat->playback = true;
                 stat->previous = traceWindow.reads;
+                stat->previousImages = imageReads;
+                stat->previousClouds = cloudReads;
+                stat->previousChunks = src.chunkLoads;
                 stat->watch.start();
                 findChild<QCheckBox *>("loop")->setChecked(true);
                 slider->setValue(0);
                 play->click();
                 return;
+            }
+            const auto now = stat->watch.nsecsElapsed();
+            stat->intervals.append(double(now - stat->last) / 1e6);
+            stat->last = now;
+            for (size_t i = 0; i < panels.size(); ++i) {
+                auto &p = panels[i];
+                if (!displayed(int(i)) || p.type == 2 || p.image->badge.isEmpty())
+                    continue;
+                auto &prev = stat->displayed[i];
+                if (prev.first == p.image->badge)
+                    continue;
+                auto &gap = p.gl ? stat->maxCloudGap : stat->maxImageGap;
+                if (prev.second)
+                    gap = std::max(gap, double(now - prev.second) / 1e6);
+                prev = {p.image->badge, now};
             }
             ++stat->updates;
             if (stat->watch.elapsed() < duration)
@@ -1005,10 +1059,23 @@ class View : public QWidget {
             pause();
             r["elapsed_ms"] = stat->watch.elapsed();
             r["updates"] = stat->updates;
+            auto &gaps = stat->intervals;
+            std::sort(gaps.begin(), gaps.end());
+            r["update_p95_ms"] = gaps[(gaps.size() - 1) * 95 / 100];
+            r["update_p99_ms"] = gaps[(gaps.size() - 1) * 99 / 100];
+            r["update_max_ms"] = gaps.back();
+            r["image_max_gap_ms"] = stat->maxImageGap;
+            r["cloud_max_gap_ms"] = stat->maxCloudGap;
+            for (int limit : {50, 100})
+                r["updates_over_" + std::to_string(limit) + "ms"] =
+                    std::count_if(gaps.begin(), gaps.end(), [limit](double ms) { return ms > limit; });
             r["imu_reads"] = traceWindow.reads;
             r["playback_imu_reads"] = traceWindow.reads - stat->previous;
             r["cloud_reads"] = cloudReads;
             r["image_reads"] = imageReads;
+            r["playback_image_reads"] = imageReads - stat->previousImages;
+            r["playback_cloud_reads"] = cloudReads - stat->previousClouds;
+            r["playback_bag_chunk_loads"] = src.chunkLoads - stat->previousChunks;
             r["errors"] = failures;
             QFile outFile(dir + "/playback.json");
             bool ok = outFile.open(QIODevice::WriteOnly) &&
@@ -1507,6 +1574,9 @@ class View : public QWidget {
                 p.info->setToolTip(item.note);
                 p.info->setVisible(item.note.contains("前帧过期") ||
                                    (p.gl ? !item.xyz.source : item.image.isNull()));
+                const bool sameImage = p.type == 1 && !item.image.isNull() &&
+                                       p.image->frameKey() == item.image.cacheKey() &&
+                                       p.image->badge == item.badge && p.image->stamp == item.stamp;
                 p.image->badge = item.badge;
                 p.image->stamp = item.stamp;
                 if (p.type == 1)
@@ -1529,11 +1599,16 @@ class View : public QWidget {
                         }
                     p.image->first = item.first;
                     p.image->count = item.count;
-                    p.image->setFrame(item.image);
+                    if (!sameImage)
+                        p.image->setFrame(item.image);
                 }
             }
             if (ready)
                 ready();
+            // Coalesce missed ticks. Submit the newest due position immediately
+            // instead of waiting for another full 16 ms after a slow decode.
+            if (tickDue && timer.isActive() && !pending)
+                advancePlayback();
         });
         timelinePanel = panel();
         auto transport = stack(timelinePanel);
@@ -1731,7 +1806,8 @@ class View : public QWidget {
             play->setIcon(skin::symbol("pause", QColor("#072e26")));
         });
         connect(rate, &QComboBox::currentTextChanged, this, [this] { pause(); });
-        connect(&timer, &QTimer::timeout, this, [this, loop] {
+        advancePlayback = [this, loop] {
+            tickDue = pending;
             if (pending)
                 return;
             auto first = timeline.times[base];
@@ -1755,7 +1831,8 @@ class View : public QWidget {
                     elapsed.restart();
                 }
             }
-        });
+        };
+        connect(&timer, &QTimer::timeout, this, [this] { advancePlayback(); });
         for (auto b : findChildren<QComboBox *>())
             b->setFocusPolicy(Qt::ClickFocus);
         initialized = true;

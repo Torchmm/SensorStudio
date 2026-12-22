@@ -20,9 +20,9 @@ def generate(root):
     ros.make(samples)
     ros.verify(samples)
     sdk.mkdir(parents=True)
-    raw = fixture(samples / "trial.bag")
+    raw = fixture(samples / "trial_db3")
     archive = list(compact.make(raw, 0, 3))
-    cases = {"reference": raw, "reference_clip": fixture(samples / "trial.bag", True),
+    cases = {"reference": raw, "reference_clip": fixture(samples / "trial_db3", True),
              "reference_archive": archive, "reference_compact": list(compact.make(raw, 2, 3))}
     for name, streams in cases.items():
         p = samples / (name + ".sbin")
