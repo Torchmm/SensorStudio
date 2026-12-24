@@ -10,7 +10,7 @@ from PIL import Image
 
 import compact
 import generate_fixtures as ros
-from slambin import encode, fixture
+from slambin import encode11 as encode, fixture  # retain the legacy compatibility corpus
 
 ROOT = Path(__file__).resolve().parents[1]
 

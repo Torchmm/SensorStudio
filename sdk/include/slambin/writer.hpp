@@ -12,17 +12,19 @@ struct Stamp {
 class Writer {
     struct Impl;
     std::unique_ptr<Impl> state;
+    u64 sealedChunks = 0;
 
   public:
     // reserveBytes is the minimum free space to leave on the output volume.
     explicit Writer(const std::filesystem::path &, std::function<bool()> cancelled = {},
-                    u64 reserveBytes = 0);
+                    u64 reserveBytes = 0, ChunkLimits limits = {});
     ~Writer();
     unsigned add(std::string id, Kind, Json metadata);
     void append(unsigned slot, Stamp, const Byte *, size_t, const Json &layout,
                 bool shuffled = false);
     void appendStored(unsigned slot, const Record &);
     u64 finish();
+    u64 chunkCount() const { return sealedChunks; }
     void cancel() noexcept;
 };
 } // namespace slambin

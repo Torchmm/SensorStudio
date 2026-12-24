@@ -75,5 +75,5 @@ for name in ['archive','compact']:
     else:assert packed[2][1]==6
 for job in ['export','clip','archive','balanced','compact']:
     config=json.loads((root/f'examples/{job}.json').read_text())
-    assert config['format']=='slambin.v1.1' and config['compression']['imu']['codec']=='raw'
+    assert config['format']=='slambin.v1.2' and config['compression']['imu']['codec']=='raw'
 print('OK · archive + compact headers, JXL modes, point flags, IMU bytes, jobs')

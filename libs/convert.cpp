@@ -26,10 +26,11 @@ struct Stream {
 void checkjob(const Json &j) {
     static const std::set<string> keys = {"version",   "source",    "mapping", "channels",
                                           "output",    "format",    "range",   "compression",
-                                          "overwrite", "on_invalid"};
+                                          "overwrite", "on_invalid", "chunking"};
     for (auto &it : j.items())
         valid(keys.count(it.key()), "unknown job key " + it.key());
-    valid(j.at("version") == 1 && j.at("format") == "slambin.v1.1" &&
+    valid(j.at("version") == 1 &&
+              (j.at("format") == "slambin.v1.2" || j.at("format") == "slambin.v1.1") &&
               j.value("on_invalid", "fail") == "fail" && !j.value("overwrite", false),
           "version, format, fail or overwrite policy");
     if (j.contains("compression")) {
@@ -44,6 +45,21 @@ void checkjob(const Json &j) {
     }
 }
 } // namespace
+ChunkLimits chunkLimits(const Json &config) {
+    ChunkLimits limits;
+    valid(config.is_object(), "expected chunking object");
+    for (const auto &opt : config.items()) {
+        auto n = integer(opt.value());
+        valid(n > 0, "chunk limits must be positive");
+        if (opt.key() == "span_ns")
+            limits.spanNs = u64(n);
+        else if (opt.key() == "max_bytes")
+            limits.bytes = u64(n);
+        else
+            valid(false, "unknown chunk limit " + opt.key());
+    }
+    return limits;
+}
 Json convert(Source &s, Json job, Path output, const Json &map, const Json &range,
              Progress progress) try {
     auto start = std::chrono::steady_clock::now();
@@ -100,7 +116,7 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
             valid(*low < *high, "empty range");
         }
     }
-    Writer writer(output, s.cancel);
+    Writer writer(output, s.cancel, 0, chunkLimits(job.value("chunking", Json::object())));
     vector<Stream> streams;
     for (auto &c : enabled) {
         string id = c.at("id");
@@ -212,9 +228,12 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
     valid(std::any_of(streams.begin(), streams.end(), [](auto &st) { return st.written != 0; }),
           "empty selection");
     if (progress)
-        progress("合并索引与校验", 0, 0);
+        progress("写入时间块、生成索引与校验", 0, 0);
     auto total = writer.finish();
     Json report = {{"status", "complete"},
+                   {"format", "slambin.v1.2"},
+                   {"requested_format", job.at("format")},
+                   {"chunk_count", writer.chunkCount()},
                    {"output", output.filename().u8string()},
                    {"written", to_string(total)},
                    {"bytes", to_string(fs::file_size(output))},
@@ -250,7 +269,7 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
     throw Error(5, "write", e.what());
 }
 Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Json &range,
-          Cancel stop, Progress progress) {
+          Cancel stop, Progress progress, ChunkLimits limits) {
     auto start = std::chrono::steady_clock::now();
     valid(!ids.empty(), "no selection");
     std::set<string> wanted(ids.begin(), ids.end());
@@ -284,13 +303,14 @@ Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Js
             hi = plus(origin, integer(range.at("end_exclusive")));
         valid(!hi || lo < *hi, "empty range");
     }
-    Writer w(out, stop);
+    Writer w(out, stop, 0, limits);
     u64 kept = 0;
     Json channels = Json::array();
     for (auto &c : db.channels())
         if (wanted.erase(c.id)) {
             auto meta = c.meta;
-            meta["origin_ns"] = to_string(origin);
+            if (!range.is_null())
+                meta["origin_ns"] = to_string(origin);
             unsigned slot = w.add(c.id, c.kind, std::move(meta));
             u64 before = kept, bytes = 0;
             std::optional<ns> first, last;
@@ -318,11 +338,14 @@ Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Js
         }
     valid(wanted.empty() && kept, "unknown channels or empty range");
     if (progress)
-        progress("合并索引与校验", 0, 0);
+        progress("写入时间块、生成索引与校验", 0, 0);
     auto count = w.finish();
     return {{"status", "complete"},
             {"written", to_string(count)},
             {"mode", "copy_stored"},
+            {"format", "slambin.v1.2"},
+            {"input_format", db.format()},
+            {"chunk_count", w.chunkCount()},
             {"channels", channels},
             {"output", out.filename().u8string()},
             {"bytes", to_string(fs::file_size(out))},
@@ -360,6 +383,8 @@ Json verify(const Path &p, bool full) try {
             }
     }
     return {{"status", full ? "verified" : "directory only"},
+            {"format", db.format()},
+            {"chunk_count", db.chunkCount()},
             {"count", to_string(count)},
             {"channels", db.channels().size()}};
 } catch (const Error &) {

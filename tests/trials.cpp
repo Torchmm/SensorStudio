@@ -105,7 +105,7 @@ static int run(int argc, char **argv) try {
         auto path = dir / (config.at("preset").get<string>() + ".sbin");
         std::set<string> stages;
         auto result = convert(src,
-                              {{"format", "slambin.v1.1"},
+                              {{"format", "slambin.v1.2"},
                                {"version", 1},
                                {"channels", ids},
                                {"compression", config}},

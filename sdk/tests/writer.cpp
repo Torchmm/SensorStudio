@@ -68,6 +68,11 @@ int main() try {
         rejects([&] { r.verifyInterruptible(true, [&] { return ++calls == 2; }); });
         check(calls == 2);
         r.verifyFull();
+        check(r.format() == "slambin.v1.2" && r.chunkCount() == 3);
+        check(r.chunk(1).firstTime == -10 && r.chunk(1).lastTime == 0 && r.chunk(1).count == 3);
+        check(r.lowerBoundChunk(INT64_MIN) == 0 && r.lowerBoundChunk(-1) == 1 &&
+              r.lowerBoundChunk(INT64_MAX) == 2);
+        rejects([&] { r.chunk(3); });
         check(!r.at("i", 0).record_ns && r.at("i", 0).header_ns == 0);
         check(r.nearest("i", 0, 0)->ordinal == 3 && r.nearest("i", 1, 1)->ordinal == 3);
         check(!r.nearest("i", -5, 4) && r.nearest("i", -5, 5)->ordinal == 8);
@@ -97,6 +102,43 @@ int main() try {
         rejects([&] { w.finish(); });
         check(!fs::exists(out));
     }
+    rejects([&] { Writer w(out, {}, 0, {0, 1}); });
+    {
+        Writer w(out, {}, 0, {5, 112});
+        w.add("z", Kind::Imu, m);
+        w.add("a", Kind::Imu, m);
+        w.add("empty", Kind::Imu, m);
+        append(w, 7, 5);
+        append(w, 9, 0);
+        append(w, 12, 0);
+        std::array<Byte, 56> zero{};
+        w.append(1, {99, 0}, zero.data(), zero.size(), Json::object());
+        check(w.finish() == 4 && w.chunkCount() == 3);
+        Reader db(out);
+        db.verifyFull();
+        check(db.chunkLimits()->spanNs == 5 && db.chunkLimits()->bytes == 112);
+        check(db.chunk(0).count == 2 && db.chunk(1).count == 1);
+        check(db.lowerBoundChunk(0) == 0 && db.lowerBoundChunk(1) == 2 &&
+              db.lowerBoundChunk(6) == 3);
+        auto all = db.query({});
+        u64 pos = db.chunk(0).offset;
+        for (auto expected : {99, 9, 12, 7}) {
+            auto r = all.next();
+            check(r && r->ordinal == u64(expected) && r->storedOffset() == pos);
+            pos += 56;
+        }
+        check(all.end() && db.query({"empty"}).end());
+        auto local = db.query({"z"}, Order::Time, 0, 5);
+        check(local.next()->ordinal == 9 && local.next()->ordinal == 12 && local.end());
+        local.seek(0);
+        check(local.next()->ordinal == 9);
+        auto source = db.query({"z"}, Order::Source);
+        source.seekOrdinal(12);
+        check(source.previous()->ordinal == 9);
+        auto block = db.readImuBlock("z", 0, 3);
+        check(block[0].t == 5 && block[1].t == 0 && block[2].t == 0);
+    }
+    fs::remove(out);
     std::cout << "PASS S02 S05\n";
     return 0;
 } catch (std::exception &e) {

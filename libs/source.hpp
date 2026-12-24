@@ -86,8 +86,9 @@ Json suggestion(Source &);
 using Progress = std::function<void(const string &, u64, u64)>;
 Json convert(Source &, Json, Path, const Json &, const Json &, Progress = {});
 Json profile(const string &, int distance = 0, bool allow = false, int level = 3);
+ChunkLimits chunkLimits(const Json &);
 Json clip(const Reader &, const Path &, const vector<string> &, const Json &, Cancel = {},
-          Progress = {});
+          Progress = {}, ChunkLimits = {});
 using PreviewSink =
     std::function<void(int, const Byte *, size_t, const Byte *, size_t, const Byte *, size_t)>;
 Json compare(const Frame &, const vector<int> &, Cancel = {}, const PreviewSink & = {});

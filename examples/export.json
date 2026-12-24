@@ -10,7 +10,7 @@
     "lidar1"
   ],
   "output": "../out/trial.sbin",
-  "format": "slambin.v1.1",
+  "format": "slambin.v1.2",
   "range": null,
   "compression": {
     "preset": "original",

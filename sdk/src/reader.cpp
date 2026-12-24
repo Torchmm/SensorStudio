@@ -151,16 +151,41 @@ struct State {
     std::unordered_map<std::string, unsigned> ids;
     std::vector<Region> regions;
     u64 global = 0, total = 0;
+    bool chunked = false;
+    u64 table = 0, chunkCount = 0, dataStart = 0, dataBytes = 0;
+    ChunkLimits limits;
+    ChunkInfo chunk(u64 i) const {
+        check(i < chunkCount, "chunk index");
+        auto p = file.data + table + disk::chunkHeader + disk::chunkEntry * i;
+        return {timeAt(p), timeAt(p + 8), le(p + 16), le(p + 24), le(p + 32),
+                le(p + 40), u32(p + 48)};
+    }
+    void checkTime(const Byte *p, const Record &r, std::optional<u64> globalRow = {}) const {
+        check(timeAt(p) == r.t, "wrong time reference");
+        auto id = u32(p + 12);
+        if (!chunked) {
+            check(!id, "reserved time field");
+            return;
+        }
+        auto c = chunk(id);
+        check(c.firstTime <= r.t && r.t <= c.lastTime &&
+                  r.storedOffset() >= c.offset && r.storedOffset() <= c.offset + c.bytes &&
+                  r.storedSize() <= c.offset + c.bytes - r.storedOffset(), "chunk reference");
+        if (globalRow)
+            check(*globalRow >= c.firstIndex && *globalRow - c.firstIndex < c.count,
+                  "global chunk reference");
+    }
     explicit State(const std::filesystem::path &path) : file(path) {
         auto h = file.data;
         auto tail = h + file.size - 24;
-        check(std::memcmp(h, "SLAMBIN", 8) == 0 && u32(h + 8) == 65537 && le(h + 12) == 64,
-              "expected SlamBin 1.1");
+        chunked = u32(h + 8) == disk::v12;
+        check(!std::memcmp(h, "SLAMBIN", 8) && (chunked || u32(h + 8) == disk::v11) &&
+                  le(h + 12) == 64, "expected SlamBin 1.1 or 1.2");
         check(std::memcmp(tail, "SBINEND", 8) == 0 && le(tail + 8) == file.size, "footer");
         verifyCrc(h, 60, u32(h + 60));
         verifyCrc(tail, 20, u32(tail + 20));
         unsigned count = u32(h + 20);
-        u64 limit = file.size - 24, cur = 64, metaBytes = 0;
+        u64 limit = file.size - 24, cur = 64, metaBytes = 0, payloadSum = 0;
         auto take = [&](u64 offset, u64 n) {
             check(offset == ((cur + 7) & ~u64(7)) && offset <= limit && n <= limit - offset,
                   "section bounds");
@@ -196,9 +221,17 @@ struct State {
             Region r{le(d + 64), le(d + 72), le(d + 80), le(d + 88), d};
             check(rows == le(d + 96), "index count");
             take(mo, ml);
-            take(r.data, r.size);
-            take(r.source, product(rows, 64, limit));
-            take(r.local, product(rows, 24, limit));
+            if (chunked) {
+                if (!i)
+                    table = r.data;
+                check(r.data == table && r.size <= limit - payloadSum &&
+                          rows <= limit / 112 - total, "chunk directory bounds");
+                payloadSum += r.size;
+            } else {
+                take(r.data, r.size);
+                take(r.source, product(rows, 64, limit));
+                take(r.local, product(rows, 24, limit));
+            }
             if (kind == 1)
                 check(r.size == rows * 56, "IMU region");
             check(ml <= (64ull << 20) && (metaBytes += ml) <= (128ull << 20), "metadata limit");
@@ -239,12 +272,68 @@ struct State {
             ids.emplace(id, i);
             total += rows;
         }
+        if (chunked) {
+            take(table, disk::chunkHeader);
+            auto b = h + table;
+            check(!std::memcmp(b, disk::chunkMagic, 8), "chunk magic");
+            verifyCrc(b, 44, u32(b + 44));
+            limits = {le(b + 8), le(b + 16)};
+            chunkCount = le(b + 24);
+            dataBytes = le(b + 32);
+            check(limits.spanNs && limits.bytes && chunkCount && chunkCount <= UINT32_MAX &&
+                      chunkCount <= total && dataBytes == payloadSum, "chunk header");
+            auto length = product(chunkCount, disk::chunkEntry, limit);
+            take(table + disk::chunkHeader, length);
+            verifyCrc(b + disk::chunkHeader, length, u32(b + 40));
+            dataStart = cur;
+            take(dataStart, dataBytes);
+            u64 next = 0, pos = dataStart;
+            ns last = INT64_MIN;
+            for (u64 i = 0; i < chunkCount; ++i) {
+                auto c = chunk(i);
+                check(!u32(b + disk::chunkHeader + disk::chunkEntry * i + 52) &&
+                          c.firstIndex == next && c.count && c.count <= total - next &&
+                          c.offset == pos && c.bytes <= cur - pos &&
+                          (c.bytes <= limits.bytes || c.count == 1) && last <= c.firstTime &&
+                          c.firstTime <= c.lastTime &&
+                          u64(c.lastTime) - u64(c.firstTime) < limits.spanNs, "chunk bounds/order");
+                last = c.lastTime;
+                next += c.count;
+                pos += c.bytes;
+            }
+            check(next == total && pos == cur, "chunk coverage");
+            for (unsigned i = 0; i < count; ++i) {
+                auto &r = regions[i];
+                auto rows = channels[i].count;
+                take(r.source, product(rows, 64, limit));
+                take(r.local, product(rows, 24, limit));
+            }
+        }
         global = le(h + 40);
         take(global, product(total, 24, limit));
         check(cur == limit && total == le(h + 48), "global count");
     }
 };
 Reader::Reader(const std::filesystem::path &p) : s_(std::make_shared<State>(p)) {}
+std::string Reader::format() const { return s_->chunked ? "slambin.v1.2" : "slambin.v1.1"; }
+std::optional<ChunkLimits> Reader::chunkLimits() const {
+    if (!s_->chunked)
+        return {};
+    return s_->limits;
+}
+u64 Reader::chunkCount() const { return s_->chunkCount; }
+ChunkInfo Reader::chunk(u64 index) const { return s_->chunk(index); }
+u64 Reader::lowerBoundChunk(ns t) const {
+    u64 lo = 0, hi = chunkCount();
+    while (lo < hi) {
+        auto mid = lo + (hi - lo) / 2;
+        if (chunk(mid).lastTime < t)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
 const std::vector<Channel> &Reader::channels() const { return s_->channels; }
 unsigned Reader::slot(const std::string &id) const { return s_->ids.at(id); }
 const Channel &Record::channel() const { return state_->channels[slot_]; }
@@ -302,11 +391,12 @@ Record Reader::load(unsigned k, u64 j) const {
     x.pos_ = le(p + 32);
     x.len_ = le(p + 40);
     x.crc_ = u32(p + 52);
-    check(x.pos_ >= r.data && x.pos_ <= r.data + r.size && x.len_ <= r.data + r.size - x.pos_ &&
-              x.len_ <= max_frame,
+    auto start = s_->chunked ? s_->dataStart : r.data;
+    auto end = start + (s_->chunked ? s_->dataBytes : r.size);
+    check(x.pos_ >= start && x.pos_ <= end && x.len_ <= end - x.pos_ && x.len_ <= max_frame,
           "record bounds");
     if (c.kind == Kind::Imu)
-        check(x.len_ == 56 && x.pos_ == r.data + j * 56, "IMU offset");
+        check(x.len_ == 56 && (s_->chunked || x.pos_ == r.data + j * 56), "IMU offset");
     return x;
 }
 Record Reader::at(const std::string &id, u64 j) const { return load(slot(id), j); }
@@ -429,11 +519,11 @@ std::optional<Record> Cursor::lookup(u64 i) const {
     }
     auto p = index + 24 * i;
     auto k = u32(p + 8);
-    check(k < enabled.size() && (!local || slot == k) && !u32(p + 12), "time index");
+    check(k < enabled.size() && (!local || slot == k), "time index");
     if (!enabled[k])
         return {};
     auto r = db.load(k, le(p + 16));
-    check(r.t == timeAt(p), "wrong time reference");
+    db.s_->checkTime(p, r, local ? std::optional<u64>{} : std::optional<u64>{i});
     return r;
 }
 std::optional<Record> Cursor::next() {
@@ -484,35 +574,45 @@ void Reader::verifyInterruptible(bool full, const std::function<bool()> &stop) c
     verifySections(poll);
     if (!full)
         return;
-    for (auto &c : channels())
-        for (u64 i = 0; i < c.count; i++) {
-            poll();
-            auto r = at(c.id, i);
-            try {
-                switch (c.kind) {
-                case Kind::Imu:
-                    r.imu();
-                    break;
+    // Walk the data in physical order even when a sensor's source clock jumps.
+    auto decode = [&](const Record &r) {
+        poll();
+        const auto &c = r.channel();
+        try {
+            switch (c.kind) {
+            case Kind::Imu:
+                r.imu();
+                break;
 #if SBIN_HAS_IMAGES
-                case Kind::Image:
-                case Kind::Jxl:
-                    r.image();
-                    break;
+            case Kind::Image:
+            case Kind::Jxl:
+                r.image();
+                break;
 #endif
 #if SBIN_HAS_CLOUD
-                case Kind::Livox:
-                case Kind::PointCloud2:
-                    r.cloud();
-                    break;
+            case Kind::Livox:
+            case Kind::PointCloud2:
+                r.cloud();
+                break;
 #endif
-                default:
-                    check(false, "decoder disabled: " + c.id);
-                }
-            } catch (const std::exception &e) {
-                throw std::runtime_error(c.id + " ordinal " + std::to_string(r.ordinal) +
-                                         " payload at " + std::to_string(r.pos_) + ": " + e.what());
+            default:
+                check(false, "decoder disabled: " + c.id);
             }
+        } catch (const std::exception &e) {
+            throw std::runtime_error(c.id + " ordinal " + std::to_string(r.ordinal) +
+                                     " payload at " + std::to_string(r.pos_) + ": " + e.what());
         }
+    };
+    if (s_->chunked) {
+        for (u64 i = 0; i < s_->total; ++i) {
+            auto p = s_->file.data + s_->global + i * 24;
+            decode(load(u32(p + 8), le(p + 16)));
+        }
+    } else {
+        for (auto &c : channels())
+            for (u64 i = 0; i < c.count; i++)
+                decode(at(c.id, i));
+    }
 }
 void Reader::verifySections(const std::function<void()> &poll) const {
     auto h = s_->file.data;
@@ -523,9 +623,10 @@ void Reader::verifySections(const std::function<void()> &poll) const {
                 poll();
             auto p = h + offset + i * 24;
             auto k = u32(p + 8);
-            check(!u32(p + 12) && (only < 0 || k == unsigned(only)), "index slot");
+            check(only < 0 || k == unsigned(only), "index slot");
             auto r = load(k, le(p + 16));
             check(r.t == timeAt(p) && (!last || lessRecord(*last, r)), "index order");
+            s_->checkTime(p, r, only < 0 ? std::optional<u64>{i} : std::optional<u64>{});
             last = std::move(r);
         }
     };
@@ -536,29 +637,56 @@ void Reader::verifySections(const std::function<void()> &poll) const {
         unsigned payloadCrc = 0;
         verifyCrc(h + r.source, n * 64, u32(r.entry + 112));
         verifyCrc(h + r.local, n * 24, u32(r.entry + 116));
-        u64 off = r.data, prev = 0;
+        u64 used = 0, prev = 0;
         for (u64 j = 0; j < n; ++j) {
             poll();
             auto x = load(k, j);
-            check((!j || prev < x.ordinal) && off == x.pos_, "source order");
-
-            auto bytes = x.stored();
-            // stored() has independently verified these exact bytes. Combine in
-            // source order only after checking that the payload ranges abut.
-            if (bytes.size)
-                payloadCrc = crc32_combine(payloadCrc, x.crc_, static_cast<z_off_t>(bytes.size));
-            off += bytes.size;
+            check((!j || prev < x.ordinal) && x.len_ <= r.size - used &&
+                      (s_->chunked || r.data + used == x.pos_), "source order");
+            // In 1.2 the global pass verifies bytes in disk order. The channel
+            // checksum still covers the concatenation in original ordinal order.
+            if (!s_->chunked) {
+                auto bytes = x.stored();
+                if (channels()[k].kind == Kind::Imu)
+                    check(timeAt(bytes.data()) == x.t, "IMU timestamp");
+            }
+            if (x.len_)
+                payloadCrc = crc32_combine(payloadCrc, x.crc_, static_cast<z_off_t>(x.len_));
+            used += x.len_;
             prev = x.ordinal;
-            if (channels()[k].kind == Kind::Imu)
-                check(timeAt(bytes.data()) == x.t, "IMU timestamp");
         }
-        check(off == r.data + r.size, "payload size");
+        check(used == r.size, "payload size");
         check(payloadCrc == u32(r.entry + 108),
               channels()[k].id + " payload CRC mismatch at " + std::to_string(r.data));
         index(r.local, n, int(k));
     }
     verifyCrc(h + s_->global, 24 * s_->total, u32(h + s_->file.size - 8));
     index(s_->global, s_->total, -1);
+    for (u64 i = 0; i < chunkCount(); ++i) {
+        auto c = chunk(i);
+        u64 offset = c.offset;
+        unsigned sum = 0;
+        for (u64 j = 0; j < c.count; ++j) {
+            poll();
+            auto p = h + s_->global + (c.firstIndex + j) * 24;
+            auto r = load(u32(p + 8), le(p + 16));
+            check(r.pos_ == offset && (j || r.t == c.firstTime) &&
+                      (j + 1 != c.count || r.t == c.lastTime), "chunk payload order");
+            if (!j && i) {
+                auto prev = chunk(i - 1);
+                check(s_->limits.split(prev.firstTime, r.t, prev.bytes, r.len_),
+                      "unexpected chunk split");
+            }
+            auto b = r.stored();
+            if (r.channel().kind == Kind::Imu)
+                check(timeAt(b.data()) == r.t, "IMU timestamp");
+            if (b.size)
+                sum = crc32(sum, b.data(), unsigned(b.size));
+            offset += b.size;
+        }
+        check(offset == c.offset + c.bytes && sum == c.crc,
+              "chunk " + std::to_string(i) + " payload CRC or coverage");
+    }
 }
 } // namespace slambin
 
@@ -587,7 +715,8 @@ std::optional<Record> Reader::nearest(const std::string &id, ns t, ns tolerance)
         i = lower(timeAt(p + 24 * (i - 1)));
     auto entry = p + 24 * i;
     auto r = load(k, le(entry + 16));
-    check(u32(entry + 8) == k && !u32(entry + 12) && r.t == timeAt(entry), "nearest index");
+    check(u32(entry + 8) == k, "nearest index");
+    s_->checkTime(entry, r);
     if ((t >= r.t ? u64(t) - r.t : u64(r.t) - t) > u64(tolerance))
         return std::nullopt;
     return r;

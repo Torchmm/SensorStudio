@@ -1,4 +1,4 @@
-"""SlamBin 1.1 reference for SensorStudio's small, trusted fixtures only."""
+"""SlamBin 1.1/1.2 reference for SensorStudio's small, trusted fixtures only."""
 import argparse, re, json, struct, zlib
 from pathlib import Path
 from struct import Struct
@@ -6,6 +6,9 @@ H=Struct('<8sHHIIIQQQQII')
 D=Struct('<32sII8Q4I8x')
 R=Struct('<QqqqQQIIQ')
 T=Struct('<qIIQ')
+CH=Struct('<8sQQQQII')
+CD=Struct('<qqQQQQII')
+CH_MAGIC=b'SBCHUNK\0'
 F=Struct('<8sQII')
 IMU=Struct('<q6d')
 POINT=Struct('<IfffBBB')
@@ -64,7 +67,7 @@ def fixture(path,clip=False):
     require(seen==C,'only the supplied ROS fixtures are supported')
     return streams
 
-def encode(streams):
+def encode11(streams):
     buf=bytearray(H.size+len(streams)*D.size)
     def put(b):
         buf.extend(bytes(align(len(buf))-len(buf)))
@@ -88,10 +91,72 @@ def encode(streams):
     buf[:H.size]=seal(H.pack(MAGIC,1,1,H.size,0,len(streams),H.size,dl,go,len(glob),crc(buf[H.size:H.size+dl]),0))
     return bytes(buf)+seal(F.pack(END,len(buf)+F.size,crc(gi),0))
 
+def encode12(streams, span_ns=10**9, max_bytes=64 << 20):
+    """Independent reference encoder for small trusted interoperability fixtures."""
+    dl = D.size * len(streams)
+    buf = bytearray(H.size + dl)
+
+    def put(data):
+        buf.extend(bytes(align(len(buf)) - len(buf)))
+        start = len(buf)
+        buf.extend(data)
+        return start
+
+    metas, order = [], []
+    for slot, (name, kind, meta, rows) in enumerate(streams):
+        m = json.dumps(meta, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()
+        metas.append((put(m), m))
+        order.extend((t, name, ordinal, slot, j, row[-1])
+                     for j, row in enumerate(rows) for ordinal, t in [row[:2]])
+    require(order and span_ns > 0 and max_bytes > 0, 'empty output or invalid chunk size')
+    blocks, refs = [], {}
+    for i, (t, name, ordinal, slot, j, data) in enumerate(sorted(order)):
+        if not blocks or t - blocks[-1][0] >= span_ns or len(blocks[-1][3]) + len(data) > max_bytes:
+            blocks.append([t, t, i, bytearray(), 0])
+        block = blocks[-1]
+        refs[slot, j] = (len(blocks)-1, len(block[3]))
+        block[1] = t
+        block[3].extend(data)
+        block[4] += 1
+    shared = put(bytes(CH.size + len(blocks) * CD.size))
+    offsets = []
+    for i, (first, last, start, data, count) in enumerate(blocks):
+        offsets.append(len(buf))
+        CD.pack_into(buf, shared+CH.size+i*CD.size, first, last, start, count,
+                     len(buf), len(data), crc(data), 0)
+        buf.extend(data)
+    data_start = offsets[0]
+    buf[shared:shared+CH.size] = seal(CH.pack(CH_MAGIC, span_ns, max_bytes, len(blocks),
+                                             len(buf)-data_start, crc(buf[shared+CH.size:data_start]), 0))
+    glob = []
+    for slot, (name, kind, meta, rows) in enumerate(streams):
+        mo, m = metas[slot]
+        src, local, size, checksum = bytearray(), [], 0, 0
+        for j, (ordinal, t, h, r, flags, base, data) in enumerate(rows):
+            block, offset = refs[slot, j]
+            src.extend(R.pack(ordinal, t, h, r, offsets[block]+offset, len(data), flags, crc(data), base))
+            local.append((t, name, ordinal, T.pack(t, slot, block, j)))
+            size += len(data)
+            checksum = crc(data, checksum)
+        glob.extend(local)
+        idx = b''.join(x[-1] for x in sorted(local))
+        so, lo = put(src), put(idx)
+        D.pack_into(buf, H.size+slot*D.size, name.encode(), kind, 0, len(rows), mo, len(m),
+                    shared, size, so, lo, len(rows), crc(m), checksum, crc(src), crc(idx))
+    gi = b''.join(x[-1] for x in sorted(glob))
+    go = put(gi)
+    buf[:H.size] = seal(H.pack(MAGIC, 1, 2, H.size, 0, len(streams), H.size, dl,
+                               go, len(glob), crc(buf[H.size:H.size+dl]), 0))
+    return bytes(buf) + seal(F.pack(END, len(buf)+F.size, crc(gi), 0))
+
+
+encode = encode12
+
+
 def decode(b):
     require(len(b)>=H.size+F.size,'truncated')
     magic,major,minor,hs,flags,count,off,dl,go,gn,dc,hc=H.unpack_from(b)
-    require((magic,major,minor,hs,flags,off)==(MAGIC,1,1,64,0,64),'header/version')
+    require((magic,major,hs,flags,off)==(MAGIC,1,64,0,64) and minor in (1,2),'header/version')
     require(hc==crc(b[:60]) and count and dl==D.size*count,'header CRC/count')
     end=len(b)-F.size
     fm,size,gc,fc=F.unpack_from(b,end)
@@ -105,6 +170,45 @@ def decode(b):
         require(crc(section)==c,'section CRC')
         return section
     directory=take(off,dl,dc)
+    block_ids = {}
+    if minor == 2:
+        entries = list(D.iter_unpack(directory))
+        metas = [json.loads(take(d[4], d[5], d[11])) for d in entries]
+        shared = entries[0][6]
+        require(all(d[6] == shared for d in entries), 'shared chunk directory')
+        header = b[shared:shared+CH.size]
+        require(len(header) == CH.size and align(cursor) == shared and not any(b[cursor:shared]), 'chunk header')
+        magic, span, budget, blocks, size, tc, hc = CH.unpack(header)
+        require(magic == CH_MAGIC and crc(header[:44]) == hc and span and budget and 0 < blocks <= gn, 'chunks')
+        cursor = shared + CH.size
+        table = take(cursor, CD.size*blocks, tc)
+        require(go+gn*T.size == end and size == sum(d[7] for d in entries), 'chunk sizes')
+        start = 0
+        prev = None
+        for i, (first, last, at, count, off, length, checksum, reserved) in enumerate(CD.iter_unpack(table)):
+            require(at == start and count and at+count <= gn and not reserved and off == cursor, 'chunk range')
+            require(0 <= last-first < span and (length <= budget or count == 1), 'chunk limits')
+            cursor += length
+            require(cursor <= go and crc(b[off:cursor]) == checksum, 'chunk CRC')
+            pos = off
+            for j in range(at, at+count):
+                t, slot, block, row = T.unpack_from(b, go+j*T.size)
+                require(slot < len(entries) and row < entries[slot][3] and block == i, 'chunk reference')
+                source = entries[slot][8] + row*R.size
+                require(source+R.size <= go, 'source offset')
+                _, stamp, _, _, addr, n, *_ = R.unpack_from(b, source)
+                require(t == stamp and addr == pos and pos+n <= cursor, 'physical record order')
+                if j == at:
+                    require(first == t and (prev is None or t-prev[0] >= span or prev[1]+n > budget), 'split')
+                if j+1 == at+count:
+                    require(t == last, 'chunk end')
+                require((slot, row) not in block_ids, 'duplicate reference')
+                block_ids[slot, row] = i
+                pos += n
+            require(pos == cursor, 'chunk coverage')
+            start += count
+            prev = first, length
+        require(start == gn, 'global coverage')
     glob=[]; streams=[]; names=set()
     for slot,entry in enumerate(D.iter_unpack(directory)):
         raw,k,flags,n,mo,ml,do,dl,so,lo,ln,mc,dc,sc,lc=entry
@@ -112,13 +216,18 @@ def decode(b):
         require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,30}",name) and name.lower() not in names and b'\0' not in name.encode() and len(name.encode())<32,'channel ID')
         names.add(name.lower())
         require(k in (1,2,3,4,6) and not flags and n==ln and not any(directory[(slot+1)*128-8:(slot+1)*128]),'entry')
-        meta=json.loads(take(mo,ml,mc).decode())
-        data=take(do,dl,dc); src=take(so,n*R.size,sc); idx=take(lo,ln*T.size,lc)
-        pos=do; prev=-1; rows=[]; local=[]
+        if minor == 1:
+            meta=json.loads(take(mo,ml,mc).decode())
+            take(do,dl,dc)
+        else:
+            meta=metas[slot]
+        src=take(so,n*R.size,sc); idx=take(lo,ln*T.size,lc)
+        pos=do; prev=-1; rows=[]; local=[]; checksum=0
         for j,(ordinal,t,h,r,o,l,v,c,base) in enumerate(R.iter_unpack(src)):
-            require(ordinal>prev and o==pos and pos+l<=do+dl,'ordinal/span')
+            require(ordinal>prev and (minor==2 or o==pos) and pos+l<=do+dl,'ordinal/span')
             require(v&1 and v<128 and not v&16 and (v&2 or not h) and (v&4 or not r) and bool(v&8)==(k==4) and (k==4 or not base),'flags')
             payload=b[o:o+l]; prev=ordinal; pos+=l
+            checksum=crc(payload,checksum)
             require(crc(payload)==c,'payload CRC')
             a=meta['layout'].copy()
             a.update(meta.get('overrides',{}).get(str(ordinal),{}))
@@ -134,7 +243,10 @@ def decode(b):
             if k==3 and not v&32:require(l==a['height']*a['row_step'] and a['point_step']*a['width']<=a['row_step'],'cloud')
             if k==4 and not v&32:require(l==19*a['point_num'],'Livox')
             rows.append((ordinal,t,h,r,v,base,payload))
-            local.append((t,name,ordinal,T.pack(t,slot,0,j)))
+            block = block_ids.get((slot,j), -1) if minor == 2 else 0
+            require(block >= 0,'missing source reference')
+            local.append((t,name,ordinal,T.pack(t,slot,block,j)))
+        require(checksum == dc,'sensor payload CRC')
         require(pos==do+dl and idx==b''.join(x[-1] for x in sorted(local)),'local index')
         glob.extend(local); streams.append((name,k,meta,rows))
     gi=take(go,gn*T.size,gc)

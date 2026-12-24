@@ -8,6 +8,10 @@
 
 浏览器比较的是预先压缩与解码的内置隧道示意图。差异图在浏览器计算，可能受色彩管理影响。预览图使用无损 WebP 传递解码像素，下载文件为实际 JXL。Bag 映射、多通道导出仍展示交互并生成演示任务，真实的数据转换由桌面端实现。生产任务 JSON 见 examples，演示 JSON 不可当作真实任务执行。
 
+## 版本约定
+
+tools/slambin.py 的 build 和 tools/compact.py 的新输出使用 1.2。decode 同时校验 1.1 与 1.2。bootstrap_samples.py 刻意用 encode11 生成旧参考文件以持续验证兼容性。examples/read_imu.cpp 通过源序索引读两版文件。HTML 保留原型当时的协议版本展示，1.2 目录请用新版桌面或 CLI inspect --chunks 检查。
+
 ## 快速自检
 
 在包根目录运行。第一步仅需 Python 3.10+ 标准库，不能使用 -O。C++17 示例不依赖 ROS、Qt 或图像库。Windows 可运行 `cl /EHsc /std:c++17 examples\read_imu.cpp`。

@@ -68,6 +68,7 @@ class Record {
     Json layout() const;
     std::string codec() const;
     Bytes stored() const;
+    u64 storedOffset() const { return pos_; }
     u64 storedSize() const { return len_; }
     Imu imu() const;
 #if SBIN_HAS_IMAGES
@@ -81,6 +82,22 @@ class Record {
 enum class Order { Time, Source };
 struct Stats {
     u64 imu, images, clouds, storedBytes;
+};
+// Chunk boundaries are inclusive actual timestamps. A byte split can put the
+// same timestamp in consecutive chunks. firstIndex is a global time-index row.
+struct ChunkLimits {
+    u64 spanNs = 1000000000;
+    u64 bytes = 64ull << 20;
+    // Called after the first row of a non-empty chunk, in nondecreasing time order.
+    bool split(ns first, ns t, u64 used, u64 next) const {
+        return u64(t) - u64(first) >= spanNs || used > bytes || next > bytes - used;
+    }
+    static constexpr u64 tableBytes(u64 chunks) { return 48 + chunks * 56; }
+};
+struct ChunkInfo {
+    ns firstTime, lastTime;
+    u64 firstIndex, count, offset, bytes;
+    unsigned crc;
 };
 struct Capabilities {
     bool images, cloud;
@@ -96,6 +113,12 @@ class Reader {
   public:
     explicit Reader(const std::filesystem::path &);
     const std::vector<Channel> &channels() const;
+    std::string format() const;
+    // Legacy 1.1 has no chunks. lowerBoundChunk returns chunkCount() past EOF.
+    std::optional<ChunkLimits> chunkLimits() const;
+    u64 chunkCount() const;
+    ChunkInfo chunk(u64 index) const;
+    u64 lowerBoundChunk(ns t) const;
     // row is local to this file. ordinal is preserved across slicing.
     Record at(const std::string &id, u64 row) const;
     Record atOrdinal(const std::string &id, u64 ordinal) const;

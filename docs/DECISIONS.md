@@ -42,3 +42,4 @@
 | D21 | ROS 2 未压缩 SQLite3 区间索引按真实 rowid 部分读取。显式同名列、无隐式 rowid 或读取接口不可用时回退到列读取。保留 record、Header、Livox timebase 各自来源，逐条解码入选消息，未入选负载不作完整性背书 | trial_export、stream-asan.log |
 | D22 | 试压保持原随机模式，另加最多 128 帧的有界候选集。比较同一组输入上的四档，分别计量 JPEG 复原和像素解码。按帧差、亮度、梯度和高频残差相对排序，不能单凭图像指标断言载体角速度或噪声强度 | scene-recording.log、windows_features |
 | D23 | 用 Qt 主线程定时读取后台计数，每 120 ms 更新当前阶段。非线性的封存与校验阶段不估算百分比。仅发布成功时更新最近报告 | stream-ui.log、trial_export |
+| D24 | 用户要求升级 1.2。物理负载按选定时间交错存放，同时保留每传感器源序和时间索引，全局时间索引与磁盘顺序一致。首条记录锚定时间块，默认 1 秒、64 MiB，超限单帧独占。1.1 只读兼容，所有新输出为 1.2，旧任务格式在回执中明示。详见 [协议](../sdk/docs/SlamBin_v1.2.md) | v12-installed.log、v12-field.log、v12-large.log |

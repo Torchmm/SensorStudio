@@ -56,16 +56,24 @@ Json estimate(Source &s, const Json &map, const Json &policy, const Json &range,
         w.base = origin;
     valid(clocks.size() == 1, "require common clock");
     u64 payload = 0, records = 0;
+    struct Sample {
+        ns stamp;
+        const string *id;
+        u64 bytes;
+    };
+    vector<Sample> sizes;
     ns lo = INT64_MAX, hi = INT64_MIN;
     auto cfg = policy.contains("preset") ? policy : profile("original");
     bool compress = !s.sbin && cfg.at("preset") != "original";
     int distance = cfg["image"]["distance"].is_null() ? 0 : cfg["image"]["distance"].get<int>();
     Json report = {{"channels", Json::array()},
-                   {"scope", "payload + index, excludes directory and alignment"},
+                   {"scope", "payload + record indexes + estimated chunk table, excludes file headers, metadata, directory and alignment"},
                    {"policy", s.sbin ? Json("stored copy") : cfg}};
     for (auto &c : channels) {
         auto &t = s.find(c.at("topic"), c.at("type"), c.at("stream_key"));
         vector<u64> rows;
+        const auto &id = c.at("id").get_ref<const string &>();
+        auto startRow = sizes.size();
         u64 bytes = 0, raw = 0, packed = 0;
         for (u64 i = 0; i < t.rows.size(); i++) {
             auto stamp = at(s, t, i, c);
@@ -74,9 +82,10 @@ Json estimate(Source &s, const Json &map, const Json &policy, const Json &range,
             lo = std::min(lo, stamp);
             hi = std::max(hi, stamp);
             rows.push_back(i);
-            bytes += s.sbin                ? s.sbin->at(t.name, i).storedSize()
-                     : t.kind == Kind::Imu ? 56
-                                           : decode(s, t, i, c).data.size();
+            auto size = s.sbin ? s.sbin->at(t.name, i).storedSize()
+                               : t.kind == Kind::Imu ? 56 : decode(s, t, i, c).data.size();
+            sizes.push_back({stamp, &id, size});
+            bytes += size;
         }
         string reason;
         unsigned done = 0;
@@ -107,6 +116,9 @@ Json estimate(Source &s, const Json &map, const Json &policy, const Json &range,
             predicted = u64(double(bytes) * packed / raw + .5);
         else if (done && reason.empty())
             reason = "no saving";
+        if (bytes && predicted != bytes)
+            for (auto i = startRow; i < sizes.size(); ++i)
+                sizes[i].bytes = u64(double(sizes[i].bytes) * predicted / bytes + .5);
         payload += predicted;
         records += rows.size();
         report["channels"].push_back({{"id", c.at("id")},
@@ -119,12 +131,30 @@ Json estimate(Source &s, const Json &map, const Json &policy, const Json &range,
                                       {"fallback", reason}});
     }
     valid(records > 0, "empty selection");
+    // Stable ties keep ordinal order even for duplicate sensor timestamps.
+    std::stable_sort(sizes.begin(), sizes.end(), [](const Sample &a, const Sample &b) {
+        return std::tie(a.stamp, *a.id) < std::tie(b.stamp, *b.id);
+    });
+    ChunkLimits limits;
+    ns first = 0;
+    u64 used = 0, chunks = 0;
+    for (const auto &sample : sizes) {
+        if (!chunks || limits.split(first, sample.stamp, used, sample.bytes)) {
+            first = sample.stamp;
+            ++chunks;
+            used = 0;
+        }
+        used += sample.bytes;
+    }
+    auto table = ChunkLimits::tableBytes(chunks);
+    report["estimated_chunks"] = chunks;
+    report["chunk_table_bytes"] = to_string(table);
     report["payload_bytes"] = to_string(payload);
     report["index_bytes"] = to_string(records * 112);
-    report["total_bytes"] = to_string(payload + records * 112);
+    report["total_bytes"] = to_string(payload + records * 112 + table);
     report["duration_ns"] = to_string(u64(hi) - lo);
     report["gb_per_hour"] =
-        hi > lo ? Json(3600. * (payload + 112. * records) / double(u64(hi) - lo)) : Json(nullptr);
+        hi > lo ? Json(3600. * (payload + 112. * records + table) / double(u64(hi) - lo)) : Json(nullptr);
     return report;
 }
 void saveVariant(Source &s, const Topic &t, u64 row, int d, const Path &file) {

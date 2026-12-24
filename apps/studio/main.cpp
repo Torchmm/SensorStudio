@@ -229,7 +229,7 @@ class Studio : public QWidget {
     void importChooser() {
         auto sheet = surface("导入数据");
         auto entries = sheet->body;
-        QStringList headings = {"SlamBin 1.1 · 本地目录预览", "IMU 文本 · 本地分析",
+        QStringList headings = {"SlamBin 1.1 / 1.2 · 本地目录预览", "IMU 文本 · 本地分析",
                                 "点云 BIN · 本地分析", "图像 · 本地分析",
                                 "ROS 1 / ROS 2 与多通道映射"};
         QStringList notes = {
@@ -757,7 +757,9 @@ class Studio : public QWidget {
                 mapping = r.info;
                 draftName =
                     (sample ? QString("随包示例   ") : QString()) + QFileInfo(file).fileName();
-                auto format = src->sbin                           ? QString("SlamBin")
+                auto format = src->sbin                           ? (src->sbin->chunkCount()
+                                      ? QString("SlamBin 1.2 · %1 块").arg(src->sbin->chunkCount())
+                                      : QString("SlamBin 1.1"))
                               : src->topics.empty()               ? QString("文件")
                               : src->topics[0].encoding == "ros1" ? QString("ROS 1 Bag")
                               : src->topics[0].encoding == "cdr"
@@ -1044,7 +1046,7 @@ class Studio : public QWidget {
         auto header = new QHBoxLayout;
         form->addLayout(header);
         auto target = new skin::Combo;
-        target->addItem("SlamBin (.sbin)");
+        target->addItem("SlamBin 1.2 (.sbin)");
         target->addItem("单通道格式转换");
         connect(target, &QComboBox::activated, d, [this](int k) {
             if (k)
@@ -1203,7 +1205,7 @@ class Studio : public QWidget {
                     details->setPlainText(pretty(j));
                     auto bytes = std::stoull(j.at("total_bytes").get<string>());
                     QString summary =
-                        QString("负载与索引约 %1 MB    %2 GB/h")
+                        QString("SlamBin 1.2 · 负载与索引约 %1 MB    %2 GB/h")
                             .arg(bytes / 1e6, 0, 'f', 3)
                             .arg(j["gb_per_hour"].is_number()
                                      ? QString::number(j["gb_per_hour"].get<double>(), 'f', 3)
@@ -1214,7 +1216,7 @@ class Studio : public QWidget {
                                        .arg(c.at("records").get<u64>())
                                        .arg(q(c.at("payload_bytes")))
                                        .arg(q(c.at("fallback")));
-                    summary += "\n不含目录及对齐开销。压缩采样结果可能与逐帧写入不同。";
+                    summary += "\n含时间块表，不含元数据、文件头尾、目录和对齐。封存时另需负载暂存空间。";
                     message->setText("容量估算已完成");
 #ifdef STUDIO_UI_TEST
                     if (qEnvironmentVariableIsSet("STUDIO_TEST_DRAFT")) {
@@ -3625,7 +3627,7 @@ class Studio : public QWidget {
             [=](Result &r) {
                 r.info = convert(*s,
                                  {{"version", 1},
-                                  {"format", "slambin.v1.1"},
+                                  {"format", "slambin.v1.2"},
                                   {"channels", ids},
                                   {"compression", policy}},
                                  pathOf(file), m, range, r.report);
@@ -4121,7 +4123,7 @@ class Studio : public QWidget {
         auto shortcut = button(bar, "快捷键", [help] { help->click(); });
         shortcut->setObjectName("flat");
         shortcut->setFixedHeight(24);
-        bar->addWidget(skin::text("SensorStudio   ·   SlamBin 1.1", "muted"));
+        bar->addWidget(skin::text("SensorStudio   ·   SlamBin 1.2", "muted"));
         mainLayout->addWidget(status);
         cancel->hide();
         connect(cancel, &QPushButton::clicked, this, [=] { *stop = true; });

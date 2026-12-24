@@ -372,3 +372,13 @@ Windows 本地预览包 SensorStudio-Windows-Smooth 已核对主程序与 Releas
 - 640×544、10 Hz 四路和 200 Hz IMU 的生成录包，100 次定位 P95 为 32.53 ms。6 秒播放 376 次界面更新，P95 为 26.80 ms，最长 34.33 ms。此处计数为界面刷新，图像源仍为每路 10 Hz。[播放日志](evidence/orbvi-gpu.log)
 - SensorStudio-Windows-ORBVI 通过 DLL 依赖检查、命令行指南、隔离 PATH 启动和已安装 SDK 的独立工程测试 5/5。随包示例与重新编译的独立四目程序均读回 32 组、128 张 NV12 和 640 条 IMU，五通道共 768 条完整校验通过。[打包日志](evidence/orbvi-package.log)
 - 本次只有按驱动原始定义独立序列化的 ROS 2 SQLite3 测试包。待有设备实录后复测实际采集频率、长录包和现场时钟状态。未新增 Linux 验收结论。
+
+### SlamBin 1.2 · 时间块、全局与传感器索引
+
+- 基线工作树 43fc03c。1.1 已有源序、传感器时间及全局时间索引，其负载按通道排列。依本次升级要求，1.2 改为时间交错负载、受 CRC 保护的块目录，每条时间索引显式记录块号。新写入使用 1.2，Reader 双版本读取。SDK CMake 包版本 1.2.0。使用 [迁移命令](GUIDE.md) 可从原文件无重编码复制，旧版 SDK 需要升级。
+- Writer 先暂存各路负载，以所选时间、传感器 ID、原序号排序，分块复制后生成索引并完整校验。默认 1 秒或 64 MiB，单帧超限独占。源序号和未排序时刻仍可从原序索引取得。共享目录和两级时间索引相互核验。封存阶段需同时容纳暂存负载和最终文件，容量估计另列块表。详见 [1.2 协议](../sdk/docs/SlamBin_v1.2.md)。
+- 基线 python tools/check_pack.py、SDK 3/3、独立消费者 5/5 通过。[基线](evidence/v12-baseline.log) 新版 cmake --build --preset windows、ctest --preset windows、125%/150% 缩放与标准库 C++ IMU 示例复测通过，Windows 共 35/35。单独 cmake -S sdk 构建测试 13/13。跨版本互读、物理字节、同刻跨块、未知块引用、破坏后重新封 CRC 等由 tests/chunks.py 和 sdk/tests/writer.cpp 覆盖。[全量](evidence/v12-final.log) · [独立 SDK](evidence/v12-standalone.log) · [互读](evidence/v12-installed.log)
+- tests/field.py 对现场 ROS 1 录包 1,138,658,121 字节全量原样转换。输出 1,128,036,232 字节，281 块，56,069 条 IMU、2,806 帧 JPEG、2,805 帧 Livox 共 61,680 条。独立对照所有源负载、时间、原序号和 Livox timebase。纯 IMU 读取图像和点云解码为零。独立融合示例有两帧缺少前置 IMU，未补样。[转换与核验](evidence/v12-field.log)
+- tests/view_speed.py 对同一 1.2 文件定位 100 次，P95 为 24.88 ms。约 10 秒播放的 625 次界面更新 P95 为 23.15 ms，最长 37.79 ms，无读取错误。这些是本机实测，不代表所有磁盘或采样率。[播放](evidence/v12-desktop.log)
+- tests/large_offsets.py 的 1.1 和 1.2 稀疏文件均通过完整核验，末帧和索引均在 4 GiB 之后。[大文件](evidence/v12-large.log) Windows 包 SensorStudio-Windows-SlamBin12 含双版本样例、协议和安装版 SDK。45 个 PE 依赖、29 条指南命令、隔离 PATH 启动与重新编译的独立测试 6/6 通过。[发布验证](evidence/v12-package.log)
+- 仅使用已有环境。额外的 tools/test_codecs.py 因缺少 Python imagecodecs 未运行，Windows C++ 编解码、JXL 裁剪和跨版互读测试已通过。Ubuntu 与 ARM64 本轮未实测，A15 等跨平台结论保留原状态。后续复测 Linux 双版本兼容、大录包长时间运行和现场 ORBVI 数据。

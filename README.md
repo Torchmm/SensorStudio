@@ -1,6 +1,6 @@
 # SensorStudio
 
-基于 C++17、Qt 6 Widgets 和 CMake 的多传感器数据工作台。支持导入 ROS 1 Bag、ROS 2 SQLite3 和独立传感器文件，映射话题、联动浏览、分析时间质量、比较压缩效果并导出 SlamBin 1.1。独立 C++ SDK 提供 Reader、Writer、Replay 和算法适配接口。
+基于 C++17、Qt 6 Widgets 和 CMake 的多传感器数据工作台。支持导入 ROS 1 Bag、ROS 2 SQLite3 和独立传感器文件，映射话题、联动浏览、分析时间质量、比较压缩效果并导出 SlamBin 1.2。独立 C++ SDK 提供 Reader、Writer、Replay 和算法适配接口。
 
 [使用指南](docs/GUIDE.md) · [SDK](sdk/README.md) · [实测与限制](docs/RELEASE.md) · [验收矩阵](docs/ACCEPTANCE.csv) · [开发进度](docs/PROGRESS.md)
 
@@ -35,7 +35,7 @@ ctest --preset windows
 
 - [全项目开发指导书](SensorStudio_SlamBin_Codex开发总任务书_V2.0.md) 为唯一产品任务入口。各章自带接口约束、测试与优先级。
 - 原始 HTML 原型和随包样本仅在离线开发包中提供。
-- [SlamBin 1.1 文件协议](contracts/SlamBin_v1.1.md) 与 [SDK 0.1 读取说明](sdk/SlamBinSDK_接入指南.md) 描述现有材料。接入本包时 SDK 源目录名为 sdk。
+- [SlamBin 1.2 文件协议](contracts/SlamBin_v1.2.md) 采用时间分块、全局时间索引与每传感器独立索引。[SDK](sdk/README.md) 同时读取 [1.1](contracts/SlamBin_v1.1.md)。用 `sensorstudio convert old.sbin --format sbin --output new.sbin` 无重编码升级，`sensorstudio inspect new.sbin --chunks` 查看时间块。
 - [参考工具说明](docs/REFERENCE_TOOLS.md) 列出 Python 环境、合成 Bag、静态图像与 .sbin 示例。
 - [交付基线](docs/BASELINE.md) 记录交付前的工具和参考测试，生产软件仍需开发。
 

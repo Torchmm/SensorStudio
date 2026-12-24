@@ -71,6 +71,8 @@ struct Row {
     u64 size;
     unsigned crc;
     unsigned flags;
+    u64 offset;
+    unsigned chunk = 0;
 };
 struct Stream {
     std::string id;
@@ -79,7 +81,9 @@ struct Stream {
     fs::path spool;
     Output payload;
     std::vector<Row> rows;
-    u64 bytes = 0, extra = 0;
+    std::ifstream input;
+    unsigned payloadCRC = 0;
+    u64 bytes = 0, cursor = 0, extra = 0;
     Stream(std::string name, Kind k, Json m, fs::path p)
         : id(std::move(name)), kind(k), meta(std::move(m)), spool(p), payload(spool) {}
 };
@@ -93,9 +97,11 @@ struct Writer::Impl {
     std::function<bool()> cancelled;
     std::vector<std::unique_ptr<Stream>> streams;
     std::vector<Ref> refs;
-    u64 reserveBytes;
-    explicit Impl(fs::path p, std::function<bool()> fn, u64 reserve)
-        : target(fs::absolute(p)), cancelled(std::move(fn)), reserveBytes(reserve) {
+    u64 reserveBytes, chunkCount = 0;
+    ChunkLimits limits;
+    explicit Impl(fs::path p, std::function<bool()> fn, u64 reserve, ChunkLimits opts)
+        : target(fs::absolute(p)), cancelled(std::move(fn)), reserveBytes(reserve), limits(opts) {
+        check(limits.spanNs && limits.bytes, "zero chunk limit");
         check(!fs::exists(target), "output already exists");
         fs::create_directories(target.parent_path());
         dir = target.parent_path() / (".sbin-" + std::to_string(std::random_device{}()) + ".part");
@@ -117,33 +123,29 @@ struct Writer::Impl {
             auto &row = streams[e.slot]->rows[e.row];
             put(b, row.stamp.t);
             put(b + 8, e.slot, 4);
+            put(b + 12, row.chunk, 4);
             put(b + 16, e.row);
             out.write(b, 24);
             sum = crc(b, 24, sum);
         }
         return sum;
     }
+    // Assign physical order without holding payloads in memory. A row's offset
+    // initially addresses its spool and is replaced only after the copy.
     void seal(const fs::path &path) {
-        // Check before assembling. Payload spools are removed as each stream is copied.
-        u64 largest = 0, indexBytes = 88 + 128 * streams.size();
-        for (auto &s : streams) {
-            largest = std::max(largest, s->bytes);
-            indexBytes += 112 * s->rows.size() + s->extra;
+        u64 bytes = 0;
+        for (unsigned i = 0; i < streams.size(); ++i) {
+            auto &s = *streams[i];
+            s.payload.close();
+            s.input.open(s.spool, std::ios::binary);
+            check(bool(s.input), "open spool");
+            bytes += s.bytes;
+            for (u64 j = 0; j < s.rows.size(); ++j) {
+                if (!(j % 4096))
+                    poll();
+                refs.push_back({i, j});
+            }
         }
-        auto available = fs::space(dir).available;
-        check(available >= reserveBytes && available - reserveBytes >= indexBytes + largest,
-              "insufficient disk space");
-        Output out(path);
-        Byte h[64] = "SLAMBIN";
-        put(h + 8, 65537, 4);
-        put(h + 12, 64, 4);
-        put(h + 20, streams.size(), 4);
-        put(h + 24, 64);
-        Buf directory(128 * streams.size());
-        put(h + 32, directory.size());
-        out.write(h, 64);
-        out.write(directory.data(), directory.size());
-        // Source rows already have strictly increasing ordinals, including after slicing.
         u64 comparisons = 0;
         auto less = [&](Ref a, Ref b) {
             if (!(comparisons++ % 65536))
@@ -153,7 +155,47 @@ struct Writer::Impl {
             return std::tie(x.rows[a.row].stamp.t, x.id, a.row) <
                    std::tie(y.rows[b.row].stamp.t, y.id, b.row);
         };
-        Buf block(1 << 20);
+        std::sort(refs.begin(), refs.end(), less);
+        std::vector<ChunkInfo> chunks;
+        for (u64 i = 0; i < refs.size(); ++i) {
+            if (!(i % 4096))
+                poll();
+            auto ref = refs[i];
+            auto &r = streams[ref.slot]->rows[ref.row];
+            ns t = r.stamp.t;
+            if (chunks.empty() || limits.split(chunks.back().firstTime, t,
+                                                chunks.back().bytes, r.size)) {
+                check(chunks.size() < UINT32_MAX, "chunk count");
+                chunks.push_back({t, t, i, 0, 0, 0, 0});
+            }
+            r.chunk = unsigned(chunks.size() - 1);
+            auto &chunk = chunks.back();
+            chunk.lastTime = t;
+            ++chunk.count;
+            chunk.bytes += r.size;
+        }
+        chunkCount = chunks.size();
+        // All sensor spools coexist with the time-ordered output during assembly.
+        u64 needed = 88 + 128 * streams.size() + disk::chunkHeader +
+                     disk::chunkEntry * chunks.size() + 112 * refs.size() + bytes + ((-bytes) & 7);
+        for (auto &s : streams) {
+            auto n = s->meta.dump().size();
+            check(n <= 64ull << 20, "metadata limit");
+            needed += (n + 7) & ~u64(7);
+        }
+        auto available = fs::space(dir).available;
+        check(available >= reserveBytes && available - reserveBytes >= needed,
+              "insufficient disk space");
+        Output out(path);
+        Byte h[64] = "SLAMBIN";
+        put(h + 8, disk::v12, 4);
+        put(h + 12, 64, 4);
+        put(h + 20, streams.size(), 4);
+        put(h + 24, 64);
+        Buf directory(128 * streams.size());
+        put(h + 32, directory.size());
+        out.write(h, 64);
+        out.write(directory.data(), directory.size());
         for (unsigned i = 0; i < streams.size(); ++i) {
             poll();
             auto &s = *streams[i];
@@ -163,28 +205,73 @@ struct Writer::Impl {
             put(d + 40, s.rows.size());
             put(d + 48, out.align());
             auto meta = s.meta.dump();
-            check(meta.size() <= 64ull << 20, "metadata limit");
             put(d + 56, meta.size());
             auto m = (const Byte *)meta.data();
             out.write(m, meta.size());
-            put(d + 104, crc(m, meta.size()), 4);
-            u64 offset = out.align();
-            put(d + 64, offset);
             put(d + 72, s.bytes);
-            s.payload.close();
-            std::ifstream file(s.spool, std::ios::binary);
-            unsigned payloadCRC = 0;
-            for (u64 left = s.bytes; left;) {
+            put(d + 104, crc(m, meta.size()), 4);
+            put(d + 108, s.payloadCRC, 4);
+        }
+        const u64 table = out.align();
+        u64 position = table + disk::chunkHeader + chunks.size() * disk::chunkEntry;
+        out.f.seekp(position);
+        Buf block(1 << 20);
+        for (auto &chunk : chunks) {
+            chunk.offset = position;
+            for (u64 j = chunk.firstIndex; j < chunk.firstIndex + chunk.count; ++j) {
                 poll();
-                auto n = std::min<u64>(left, block.size());
-                check(bool(file.read((char *)block.data(), n)), "read spool");
-                out.write(block.data(), n);
-                payloadCRC = crc(block.data(), n, payloadCRC);
-                left -= n;
+                auto ref = refs[j];
+                auto &s = *streams[ref.slot];
+                auto &r = s.rows[ref.row];
+                if (s.cursor != r.offset)
+                    s.input.seekg(r.offset);
+                s.cursor = r.offset + r.size;
+                r.offset = position;
+                for (u64 left = r.size; left;) {
+                    poll();
+                    auto n = std::min<u64>(left, block.size());
+                    check(bool(s.input.read((char *)block.data(), n)), "read spool");
+                    out.write(block.data(), n);
+                    chunk.crc = crc(block.data(), n, chunk.crc);
+                    left -= n;
+                }
+                position += r.size;
             }
-            file.close();
-            fs::remove(s.spool);
-            put(d + 108, payloadCRC, 4);
+        }
+        for (auto &s : streams) {
+            s->input.close();
+            fs::remove(s->spool);
+        }
+        out.f.seekp(table + disk::chunkHeader);
+        unsigned tableCRC = 0;
+        for (auto &chunk : chunks) {
+            poll();
+            Byte b[disk::chunkEntry] = {};
+            put(b, chunk.firstTime);
+            put(b + 8, chunk.lastTime);
+            put(b + 16, chunk.firstIndex);
+            put(b + 24, chunk.count);
+            put(b + 32, chunk.offset);
+            put(b + 40, chunk.bytes);
+            put(b + 48, chunk.crc, 4);
+            out.write(b, sizeof b);
+            tableCRC = crc(b, sizeof b, tableCRC);
+        }
+        Byte head[disk::chunkHeader] = {};
+        std::memcpy(head, disk::chunkMagic, 8);
+        put(head + 8, limits.spanNs);
+        put(head + 16, limits.bytes);
+        put(head + 24, chunks.size());
+        put(head + 32, bytes);
+        put(head + 40, tableCRC, 4);
+        put(head + 44, crc(head, 44), 4);
+        out.f.seekp(table);
+        out.write(head, sizeof head);
+        out.f.seekp(position);
+        for (unsigned i = 0; i < streams.size(); ++i) {
+            auto &s = *streams[i];
+            auto d = directory.data() + 128 * i;
+            put(d + 64, table);
             put(d + 80, out.align());
             unsigned sourceCRC = 0;
             std::vector<Ref> local;
@@ -198,9 +285,8 @@ struct Writer::Impl {
                 put(b + 8, t.t);
                 put(b + 16, t.header.value_or(0));
                 put(b + 24, t.record.value_or(0));
-                put(b + 32, offset);
+                put(b + 32, r.offset);
                 put(b + 40, r.size);
-                offset += r.size;
                 put(b + 48,
                     r.flags | 1 | (t.header ? 2 : 0) | (t.record ? 4 : 0) | (t.timebase ? 8 : 0),
                     4);
@@ -215,10 +301,8 @@ struct Writer::Impl {
             put(d + 96, s.rows.size());
             std::sort(local.begin(), local.end(), less);
             put(d + 116, index(out, local), 4);
-            refs.insert(refs.end(), local.begin(), local.end());
         }
         poll();
-        std::sort(refs.begin(), refs.end(), less);
         put(h + 40, out.align());
         put(h + 48, refs.size());
         put(h + 56, crc(directory.data(), directory.size()), 4);
@@ -234,8 +318,9 @@ struct Writer::Impl {
         out.close();
     }
 };
-Writer::Writer(const fs::path &p, std::function<bool()> stop, u64 reserveBytes)
-    : state(std::make_unique<Impl>(p, std::move(stop), reserveBytes)) {}
+Writer::Writer(const fs::path &p, std::function<bool()> stop, u64 reserveBytes,
+               ChunkLimits limits)
+    : state(std::make_unique<Impl>(p, std::move(stop), reserveBytes, limits)) {}
 Writer::~Writer() = default;
 void Writer::cancel() noexcept { state.reset(); }
 unsigned Writer::add(std::string id, Kind kind, Json meta) try {
@@ -287,10 +372,11 @@ void Writer::append(unsigned i, Stamp stamp, const Byte *p, size_t n, const Json
         s.meta["overrides"][std::to_string(stamp.ordinal)] = std::move(delta);
     }
     s.payload.write(p, n);
-    s.bytes += n;
+    s.payloadCRC = crc(p, n, s.payloadCRC);
     check(!shuffled || s.kind == Kind::PointCloud2 || s.kind == Kind::Livox,
           "invalid shuffle flag");
-    s.rows.push_back({stamp, n, crc(p, n), shuffled ? 96u : 0u});
+    s.rows.push_back({stamp, n, crc(p, n), shuffled ? 96u : 0u, s.bytes});
+    s.bytes += n;
 } catch (...) {
     cancel();
     throw;
@@ -324,6 +410,7 @@ u64 Writer::finish() {
 #else
     fs::create_hard_link(file, impl->target);
 #endif
+    sealedChunks = impl->chunkCount;
     return impl->refs.size();
 }
 } // namespace slambin

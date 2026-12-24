@@ -131,7 +131,9 @@ Json mergeJob(const Path &spec, Cancel stop) {
             }
         }
     }
-    return {{"status", "complete"}, {"written", to_string(w.finish())}};
+    auto count = w.finish();
+    return {{"status", "complete"}, {"written", to_string(count)},
+            {"format", "slambin.v1.2"}, {"chunk_count", w.chunkCount()}};
 }
 Json batchJob(const Path &spec, bool resume, Cancel stop) {
     auto job = Json::parse(std::ifstream(spec));

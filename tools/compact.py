@@ -1,4 +1,4 @@
-"""SlamBin 1.1 reference for the included 32x24 mono fixtures, not arbitrary files."""
+"""SlamBin 1.2 reference for the included 32x24 mono fixtures, not arbitrary files."""
 import argparse, io, random
 from pathlib import Path
 import imagecodecs as ic

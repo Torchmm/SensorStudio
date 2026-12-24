@@ -23,7 +23,7 @@ Json execute(const vector<string> &a, string &source) {
             valid(i + 2 < a.size(), "expected start end");
             range = {{"mode", "relative_ns"}, {"start", a[i + 1]}, {"end_exclusive", a[i + 2]}};
             i += 2;
-        } else if (k == "--variable-rate" || k == "--full" || k == "--resume" ||
+        } else if (k == "--chunks" || k == "--variable-rate" || k == "--full" || k == "--resume" ||
                    k == "--allow-lossy" || k == "--source-units" || k == "--scenes" || k == "--include-reversible" || k == "--benchmark")
             opts[k] = "1";
         else if (k.rfind("--", 0) == 0) {
@@ -32,7 +32,7 @@ Json execute(const vector<string> &a, string &source) {
                 "--job",        "--sensor",    "--time",    "--events",     "--order",
                 "--gap-factor", "--format",    "--output",  "--channels",   "--time-ns",
                 "--save-map",   "--samples",   "--seed",    "--quality",    "--intensity-field",
-                "--point",      "--period-ns", "--csv", "--distances", "--preset"};
+                "--point",      "--period-ns", "--csv", "--distances", "--preset", "--chunk-ns", "--chunk-bytes"};
             valid(known.count(k) && i + 1 < a.size() && !opts.count(k), "invalid argument " + k);
             opts[k] = a[++i];
         } else {
@@ -44,8 +44,8 @@ Json execute(const vector<string> &a, string &source) {
         {"batch", {"--job", "--resume"}},
         {"merge", {"--job"}},
         {"native-stream", {"--mapping", "--channels"}},
-        {"inspect", {"--json", "--mapping"}},
-        {"clip", {"--output", "--channels"}},
+        {"inspect", {"--json", "--mapping", "--chunks"}},
+        {"clip", {"--output", "--channels", "--chunk-ns", "--chunk-bytes"}},
         {"compare", {"--benchmark", "--distances", "--include-reversible", "--topic", "--ordinal", "--json", "--samples", "--seed", "--csv", "--scenes"}},
         {"estimate", {"--mapping", "--json"}},
         {"validate-map", {"--mapping", "--save-map", "--json"}},
@@ -53,7 +53,7 @@ Json execute(const vector<string> &a, string &source) {
          {"--mapping", "--topic", "--stream-key", "--ordinal", "--time-ns", "--json", "--point"}},
         {"convert",
          {"--job", "--output", "--preset", "--mapping", "--format", "--topic", "--order", "--quality",
-          "--allow-lossy", "--intensity-field", "--source-units", "--ordinal"}},
+          "--allow-lossy", "--intensity-field", "--source-units", "--ordinal", "--chunk-ns", "--chunk-bytes"}},
         {"analyze",
          {"--sensor", "--mapping", "--order", "--time", "--events", "--gap-factor", "--json",
           "--period-ns", "--variable-rate"}},
@@ -70,7 +70,14 @@ Json execute(const vector<string> &a, string &source) {
         auto path = fs::absolute(fs::u8path(opts.at("--job")));
         return cmd == "batch" ? batchJob(path, opts.count("--resume")) : mergeJob(path);
     }
+    Json chunks = Json::object();
+    if (opts.count("--chunk-ns"))
+        chunks["span_ns"] = opts.at("--chunk-ns");
+    if (opts.count("--chunk-bytes"))
+        chunks["max_bytes"] = opts.at("--chunk-bytes");
     if (cmd == "convert") {
+        valid(chunks.empty() || (!source.empty() && opts["--format"] == "sbin"),
+              "chunk options require direct sbin output, use chunking in job files");
         if (opts.count("--preset"))
             valid(!source.empty() && opts["--format"] == "sbin" &&
                       (opts["--preset"] == "archive" || opts["--preset"] == "original"),
@@ -88,7 +95,7 @@ Json execute(const vector<string> &a, string &source) {
                     vector<string> ids;
                     for (auto &t : data.topics)
                         ids.push_back(t.name);
-                    return clip(*data.sbin, dest, ids, range);
+                    return clip(*data.sbin, dest, ids, range, {}, {}, chunkLimits(chunks));
                 }
                 auto plan = map.contains("channels") ? map : suggestion(data);
                 Json ids = Json::array();
@@ -96,7 +103,8 @@ Json execute(const vector<string> &a, string &source) {
                     if (c["enabled"])
                         ids.push_back(c["id"]);
                 return convert(data,
-                               {{"version", 1}, {"format", "slambin.v1.1"}, {"channels", ids},
+                               {{"version", 1}, {"format", "slambin.v1.2"}, {"channels", ids},
+                                {"chunking", chunks},
                                 {"compression", profile(opts.count("--preset") ? opts.at("--preset") : "archive")}},
                                dest, plan, range);
             }
@@ -162,7 +170,7 @@ Json execute(const vector<string> &a, string &source) {
         } else
             for (auto &c : db.channels())
                 ids.push_back(c.id);
-        return clip(db, fs::u8path(opts.at("--output")), ids, range);
+        return clip(db, fs::u8path(opts.at("--output")), ids, range, {}, {}, chunkLimits(chunks));
     }
     Source s(fs::u8path(source), {},
              opts.count("--mapping") ? yaml(fs::u8path(opts.at("--mapping"))) : Json::object());
@@ -238,9 +246,29 @@ Json execute(const vector<string> &a, string &source) {
             saveComparison(result, fs::u8path(opts.at("--csv")));
     } else if (cmd == "estimate") {
         result = estimate(s, s.options, profile("archive"), range);
-    } else if (cmd == "inspect")
+    } else if (cmd == "inspect") {
         result = s.catalog();
-    else if (cmd == "preview") {
+        valid(!opts.count("--chunks") || s.sbin, "--chunks requires SlamBin");
+        if (s.sbin) {
+            auto &db = *s.sbin;
+            result["format"] = db.format();
+            result["chunk_count"] = db.chunkCount();
+            if (auto limits = db.chunkLimits())
+                result["chunking"] = {{"span_ns", to_string(limits->spanNs)},
+                                      {"max_bytes", to_string(limits->bytes)}};
+            if (opts.count("--chunks")) {
+                auto &list = result["chunks"] = Json::array();
+                for (u64 i = 0; i < db.chunkCount(); ++i) {
+                    auto c = db.chunk(i);
+                    list.push_back({{"first_ns", to_string(c.firstTime)},
+                                    {"last_ns", to_string(c.lastTime)},
+                                    {"first_index", to_string(c.firstIndex)},
+                                    {"count", to_string(c.count)}, {"offset", to_string(c.offset)},
+                                    {"bytes", to_string(c.bytes)}, {"crc32", c.crc}});
+                }
+            }
+        }
+    } else if (cmd == "preview") {
         valid(opts.count("--topic"), "expected --topic");
         const Topic *group = nullptr;
         const auto &name = opts.at("--topic");
@@ -334,7 +362,7 @@ Json execute(const vector<string> &a, string &source) {
 } // namespace
 static int run(int argc, char **argv) {
     if (argc < 2 || string(argv[1]) == "--help") {
-        std::cout << "sensorstudio inspect SOURCE [--json FILE]\npreview SOURCE --topic NAME "
+        std::cout << "sensorstudio inspect SOURCE [--chunks] [--json FILE]\npreview SOURCE --topic NAME "
                      "[--ordinal N|last | --time-ns RECORD] [--stream-key KEY]\nvalidate-map "
                      "SOURCE [--mapping MAP] [--save-map FILE]\nconvert --job JOB [--relative-ns "
                      "START END] [--output FILE]\nverify FILE [--full]\n"
@@ -348,6 +376,7 @@ static int run(int argc, char **argv) {
                      "--output FILE "
                      "[--relative-ns START END] [--channels IDS]\n"
                      "batch --job LIST [--resume]\nmerge --job MANIFEST\n"
+                     "SlamBin 1.2 convert/clip options [--chunk-ns N] [--chunk-bytes N]\n"
                      "convert SOURCE --format sbin|imu-bin|csv|txt|original|png|pcd|jpeg|xyzi "
                      "--output PATH [--preset archive|original] [--allow-lossy] [--quality N] [--intensity-field NAME] "
                      "[--mapping MAP] [--topic TOPIC]\n";

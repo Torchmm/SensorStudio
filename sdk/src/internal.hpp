@@ -5,6 +5,12 @@
 #include <vector>
 namespace slambin {
 using Buf = std::vector<Byte>;
+namespace disk {
+inline constexpr unsigned v11 = 0x00010001, v12 = 0x00020001;
+inline constexpr char chunkMagic[8] = "SBCHUNK";
+inline constexpr u64 chunkHeader = 48, chunkEntry = 56;
+static_assert(chunkHeader + chunkEntry == ChunkLimits::tableBytes(1));
+} // namespace disk
 template <class T> inline void check(bool v, const T &what) {
     if (!v)
         throw std::runtime_error(std::string("SlamBin: ") + what);

@@ -2,7 +2,13 @@
 
 本次从 M0 顺序推进到 M9。核心导入、映射、转换、校验和独立读回已运行。验收矩阵 30 项中 24 项通过，4 项受阻，2 项未完成全部验证。当前仅供本地试用。
 
-当前包为 SensorStudio-Windows-ORBVI。请从新版 bin 目录启动 sensorstudio_gui.exe。旧包保留在原目录。
+当前包为 SensorStudio-Windows-SlamBin12。请从新版 bin 目录启动 sensorstudio_gui.exe。旧包保留在原目录。
+
+## SlamBin 1.2
+
+- 跨传感器负载按时间分块，保留各传感器独立时间索引和原序号索引。全局索引与磁盘顺序一致。Windows 包内附 1.1、1.2 示例和 SDK 1.2.0。
+- 旧文件可直接读。所有写入均为 1.2，旧读取器需升级。默认每块 1 秒、64 MiB，遇到超大单帧时单独存放。CLI 与 SDK 支持自定义。参见 [操作与迁移](GUIDE.md)。
+- Windows 现场 Bag 61,680 条记录经独立逐条核对，输出 281 块。1.1 和 1.2 均通过跨 4 GiB 稀疏文件测试。未新增 Ubuntu 或 ARM64 验收结论。
 
 ## ORBVI-4P 自定义 ROS 2 消息
 

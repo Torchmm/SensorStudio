@@ -2,7 +2,7 @@
   "version": 1,
   "template": {
     "version": 1,
-    "format": "slambin.v1.1",
+    "format": "slambin.v1.2",
     "mapping": "mapping.yaml",
     "channels": [
       "imu0",

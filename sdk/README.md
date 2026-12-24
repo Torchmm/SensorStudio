@@ -1,4 +1,4 @@
-# SlamBin SDK 1.0.0 · 文件协议 1.1
+# SlamBin SDK 1.2.0 · 读取 1.1 与 1.2，写入 1.2
 
 独立 C++17 库。源码接入用 add_subdirectory(sdk)。安装接入用 find_package(SlamBin 1 CONFIG REQUIRED)。默认编译 SlamBin::reader、SlamBin::writer 和 SlamBin::replay。可关闭 SBIN_REPLAY 或 SBIN_TESTS，通过 SBIN_EIGEN、SBIN_OPENCV、SBIN_PCL 开启各桥接。回放示例见 [有序交付](examples/ordered.cpp) 和 [算法输入](examples/algorithm.cpp)。详细接口、预算、时钟和验证范围见 [使用指南](../docs/GUIDE.md)。
 
@@ -6,7 +6,31 @@
 
 Writer 使用示例见 [测试](tests/writer.cpp)。add 返回槽号，metadata 包含 source_topic、source_type、source_encoding、clock_id、time_source。append 传入严格递增的原始 ordinal、选择时间、可选 Header 和记录时刻、Livox timebase、原样字节和本帧完整 layout。字节只需在调用期间有效。finish 封存、校验、提交并返回总数，不覆盖目标。cancel 或析构清理未提交临时文件。单生产者使用，跨线程取消通过构造时传入的回调。关闭解码组件后不能封存需要该组件校验的流。
 
-[构建、Windows 验收与限制](../docs/PROGRESS.md) · [磁盘协议](docs/SlamBin_v1.1.md)
+[构建、Windows 验收与限制](../docs/PROGRESS.md) · [1.2 磁盘协议](docs/SlamBin_v1.2.md) · [1.1 兼容规范](docs/SlamBin_v1.1.md)
+
+## 时间块与传感器索引
+
+旧版 SDK 项目请重新编译，安装接入可用 `find_package(SlamBin 1.2 CONFIG REQUIRED)`。1.2 按所选时间、ASCII 传感器 ID、原 ordinal 交错存放负载。库保留源序访问方式，IMU 和图像都通过索引取址。切勿依赖同一传感器的负载物理相邻。
+
+```cpp
+slambin::Reader db("run.sbin");
+auto all = db.query({});                        // 全局时间索引
+auto imu = db.query({"imu0"});                 // 独立传感器时间索引
+auto raw = db.query({"imu0"}, slambin::Order::Source);
+if (auto r = all.next()) {
+    imu.seek(r->t);
+    auto first = db.lowerBoundChunk(r->t);
+    if (first < db.chunkCount()) {
+        auto block = db.chunk(first);
+        // block.offset / block.bytes 是连续负载范围
+        // block.firstIndex / block.count 是全局时间索引范围
+    }
+}
+```
+
+`format()` 返回 slambin.v1.1 或 slambin.v1.2。1.1 的 chunkCount 为 0 且 chunkLimits 为空。lowerBoundChunk 返回首个末时间不早于目标的块号，无命中时返回 chunkCount。若目标落在时间空洞，返回下一个块。单帧位置用 Record::storedOffset 和 storedSize。读取内容仍用 stored 校验 CRC。
+
+Writer 第四个参数可传 `slambin::ChunkLimits{500000000, 32ull << 20}` 设置 500 ms 和 32 MiB。默认 1 秒和 64 MiB。单帧超过字节目标时独占一块。先按每路源序 append，finish 排序、流式复制临时文件、生成索引并验证。finish 后 Writer::chunkCount 返回发布的块数。封存期间临时负载与最终文件会同时占用磁盘。
 
 
 ## ORBVI-4P 四目读取
@@ -31,7 +55,7 @@ slambin::orbvi::scan(db, [](const slambin::orbvi::Group &g) {
 ```
 
 - `orbvi::scan(db, onGroup)` 只读取四路。带 IMU 时要求同一时钟域，按所选时刻顺序回调，任一回调返回 false 即终止。相机数组按 camera_id 0 至 3 排列。组装按原始 ordinal 精确匹配，同步检查组元数据、来源话题、相机号、时基和记录时间。保留重复组号，缺路或不一致时抛出异常。随机访问使用 `orbvi::atOrdinal(db, ordinal, ids)`。单路可用 `Reader::atOrdinal`。
-- 沿用 SlamBin 1.1 目录和索引。类型 2 的新布局以 `codec=encoding=nv12` 标识，width 和 height 为正偶数，stride_y、stride_uv 均至少为 width。逐行 Y 后接交错 UV，字节数为 `stride_y * height + stride_uv * (height / 2)`。平面视图共享原缓冲区所有权。开启图像模块后 `Record::image()` 返回 RGB8。旧版 SDK 需更新才能解码 NV12。
+- SlamBin 1.1 和 1.2 的类型 2 布局以 `codec=encoding=nv12` 标识，width 和 height 为正偶数，stride_y、stride_uv 均至少为 width。逐行 Y 后接交错 UV，字节数为 `stride_y * height + stride_uv * (height / 2)`。平面视图共享原缓冲区所有权。开启图像模块后 `Record::image()` 返回 RGB8。旧版 SDK 需更新才能解码 NV12。
 - 每路通道记录原话题、消息类型和 camera_id。帧布局含相机 frame_id、camera_id、两种步长和 `orbvi` 组字段。组字段含组 frame_id、group_sequence、boot_id、session_id、同步状态、时钟域、各时间来源、同步代次和年龄、估计误差、时间有效性、各路原始及同步时间、曝光微秒及有效位。uint64 以十进制字符串存储。组和子帧共用的 Header 时刻在 `Record::header_ns`。显式有损 JXL 的来源布局通过 `orbvi::sourceLayout(frame.layout())` 读取，无法恢复原始 Y/UV。
 
 ## 传感器与算法输入
