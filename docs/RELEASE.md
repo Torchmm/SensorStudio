@@ -2,7 +2,12 @@
 
 本次从 M0 顺序推进到 M9。核心导入、映射、转换、校验和独立读回已运行。验收矩阵 30 项中 24 项通过，4 项受阻，2 项未完成全部验证。当前仅供本地试用。
 
-当前包为 SensorStudio-Windows-SlamBin12。请从新版 bin 目录启动 sensorstudio_gui.exe。旧包保留在原目录。
+当前包为 SensorStudio-Windows-QuickEstimate。请从新版 bin 目录启动 sensorstudio_gui.exe。旧包保留在原目录。
+
+## 导出容量估算
+
+- 使用导入时建立的时间索引和消息长度，按所选范围核算载荷、索引和时间块。相同条件下，点击导出或重开程序会复用已完成的估算。首次使用新版时，旧的本地索引会重建一次。无需重新转换已有文件。
+- 试压比例仍从实际抽样得出。原始数据、导出编码和 SlamBin 文件协议保持不变。详见 [性能记录](PERFORMANCE.md)。
 
 ## SlamBin 1.2
 

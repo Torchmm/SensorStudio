@@ -134,6 +134,11 @@ def check(cli, consumer, tmp):
         source = [physical.deserialize_cdr(payload, GROUP) for (payload,) in con.execute(
             "select data from messages where topic_id=(select id from topics where type=?) order by id",
             (GROUP,))]
+    estimate = invoke(cli, "estimate", bag, "--mapping", "examples/orbvi.yaml")
+    sizes = {c["id"]: int(c["baseline_bytes"]) for c in estimate["channels"]}
+    assert all(c["size_decodes"] == 0 for c in estimate["channels"])
+    for i in range(4):
+        assert sizes[f"cam{i}"] == sum(g.frames[i].data.nbytes for g in source)
     output = tmp / "original.sbin"
     report = invoke(cli, "convert", bag, "--format", "sbin", "--output", output)
     assert report["written"] == "288" and not any(c["lossy"] for c in report["channels"])

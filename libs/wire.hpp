@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 namespace studio::detail {
+unsigned payloadLength(const string &type, bool cdr, const Byte *p, size_t available, size_t total);
 struct Wire {
     const Buffer &b;
     bool cdr, big = false;

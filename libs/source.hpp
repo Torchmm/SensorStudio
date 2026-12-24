@@ -10,6 +10,7 @@ struct Locator {
     ns record;
     u64 offset;
     unsigned volume;
+    unsigned payloadBytes = UINT32_MAX;
     ns rosHeader = INT64_MIN;
 };
 struct Topic {
@@ -42,6 +43,7 @@ struct Source {
     ChunkWindow *playbackWindow = nullptr;
     u64 chunkLoads = 0;
     bool compressed = false;
+    bool prefetchHeaders = false;
     std::shared_ptr<void> session;
     unsigned active = UINT32_MAX;
     std::unique_ptr<Reader> sbin;
@@ -55,7 +57,8 @@ struct Source {
     void bag();
     void sqlite();
     const Buffer &chunk(unsigned);
-    Buffer read(const Topic &, u64, size_t prefix = SIZE_MAX);
+    Buffer read(const Topic &, u64, size_t prefix = SIZE_MAX, size_t *messageSize = nullptr);
+    unsigned payloadSize(const Topic &, u64);
     Json catalog() const;
     const Topic &find(const string &, const string &type = "", const string &key = "") const;
 };
@@ -74,10 +77,12 @@ struct Frame {
     Buffer data;
 };
 void expandOrbvi(Source &);
+unsigned orbviPayloadSize(Source &, const Topic &, u64);
+unsigned filePayloadSize(const Source &, const Topic &, u64);
 Frame readOrbvi(Source &, const Topic &, u64);
 Frame readFileFrame(Source &, const Topic &, u64);
 Json extract(Source &, const Topic &, const Path &, string format, bool lossy = false);
-ns rosTime(Source &, const Topic &, u64, bool timebase);
+ns rosTime(Source &, const Topic &, u64, bool timebase, unsigned *payloadBytes = nullptr);
 Frame decode(Source &, const Topic &, u64, const Json &);
 Json preview(Source &, const Topic &, u64);
 Json yaml(const Path &);

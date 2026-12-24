@@ -1,4 +1,5 @@
 #include "source.hpp"
+#include "wire.hpp"
 #include <fstream>
 #include <sstream>
 #include <cstring>
@@ -80,7 +81,7 @@ struct Db {
     std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> rowid{nullptr, sqlite3_finalize};
     bool checked = false;
     // Read only a ROS header from an ordinary SQLite table. id need not alias rowid.
-    bool prefix(u64 id, size_t bytes, Buffer &out) {
+    bool prefix(u64 id, size_t bytes, Buffer &out, size_t *messageSize) {
         auto db = handle.get();
         if (!checked) {
             checked = true;
@@ -113,6 +114,8 @@ struct Db {
             return false;
         int size = sqlite3_blob_bytes(raw);
         require(size > 0, "empty message");
+        if (messageSize)
+            *messageSize = size_t(size);
         out.resize(std::min(bytes, size_t(size)));
         require(sqlite3_blob_read(raw, out.data(), int(out.size()), 0) == SQLITE_OK,
                 "read message prefix");
@@ -333,9 +336,78 @@ const Buffer &Source::chunk(unsigned i) {
     cached = i;
     return cache;
 }
+// Read only the variable-length message header. These are the actual array
+// lengths, not estimates based on a typical frame. A long header or unrecognized
+// layout falls back to the ordinary decoder. Export still checks every field.
+unsigned detail::payloadLength(const string &type, bool cdr, const Byte *p,
+                               size_t available, size_t total) {
+    if (!p || available < 12)
+        return UINT32_MAX;
+    try {
+        Buffer prefix(p, p + std::min<size_t>(available, 512));
+        detail::Wire w(prefix, cdr);
+        if (!cdr)
+            w.get();
+        w.headerStamp();
+        w.text();
+        u64 bytes = 0, tail = 0;
+        if (type == "sensor_msgs/msg/CompressedImage") {
+            w.text();
+            bytes = w.get();
+        } else if (type == "sensor_msgs/msg/Image") {
+            auto height = w.get();
+            w.get();
+            w.text();
+            w.get(1);
+            auto stride = w.get();
+            bytes = w.get();
+            if (bytes != stride * height)
+                return UINT32_MAX;
+        } else if (type == "sensor_msgs/msg/PointCloud2") {
+            auto height = w.get();
+            w.get();
+            auto fields = w.get();
+            if (fields > 4096)
+                return UINT32_MAX;
+            for (u64 i = 0; i < fields; ++i) {
+                w.text();
+                w.get();
+                w.get(1);
+                w.get();
+            }
+            w.get(1);
+            w.get();
+            auto stride = w.get();
+            bytes = w.get();
+            tail = 1; // is_dense
+            if (bytes != height * stride)
+                return UINT32_MAX;
+        } else if (type == "livox_ros_driver/msg/CustomMsg" ||
+                   type == "livox_ros_driver2/msg/CustomMsg") {
+            w.get(8);
+            auto count = w.get();
+            w.take(4);
+            if (count != w.get())
+                return UINT32_MAX;
+            bytes = count * 19;
+            // CDR aligns each following point's uint32 offset_time.
+            if (cdr && count)
+                tail = count - 1;
+        } else {
+            return UINT32_MAX;
+        }
+        auto end = w.pos + bytes + tail;
+        if (end <= total && total - end <= (cdr ? 3u : 0u) && bytes <= limit)
+            return unsigned(bytes);
+    } catch (const Error &) {
+        // An incomplete prefix cannot be used to determine the stored size.
+    }
+    return UINT32_MAX;
+}
 // Read the small ROS 1 connection directory before walking per-chunk indices.
 // Actual locators and counts are still independently checked in bag().
-static Json bagSummary(const Path &path, u64 offset, u64 end, unsigned expected, Cancel cancel) {
+static Json bagSummary(const Path &path, u64 offset, u64 end, unsigned expected, Cancel cancel,
+                       std::map<unsigned, string> &types) {
     if (!offset || offset >= end || end - offset > 32ull * 1024 * 1024)
         return {};
     std::ifstream input(path, std::ios::binary);
@@ -352,6 +424,10 @@ static Json bagSummary(const Path &path, u64 offset, u64 end, unsigned expected,
         auto bytesRead = bytes(input, n);
         if (h.op() == 7) {
             Fields d(bytesRead);
+            auto type = d.at("type");
+            if (std::count(type.begin(), type.end(), '/') == 1)
+                type.insert(type.find('/') + 1, "msg/");
+            types[h.num("conn")] = type;
             entries[h.num("conn")] = {{"topic", h.at("topic")}, {"type", d.at("type")}};
         } else if (h.op() == 6) {
             if (n != 8ull * h.num("count"))
@@ -373,15 +449,20 @@ static Json bagSummary(const Path &path, u64 offset, u64 end, unsigned expected,
 }
 // Confirm the record locator before retaining its 12-byte ROS Header prefix.
 // Unsupported or malformed messages fall back to the regular checked decoder.
-static ns prefetchedStamp(const Buffer &data, const Locator &loc, unsigned connection) {
+static ns prefetchedStamp(const Buffer &data, Locator &loc, unsigned connection, const string &type) {
     if (data.empty())
         return INT64_MIN;
     try {
         Block b{data, size_t(loc.offset)};
         Fields h(b.take());
         if (h.op() != 2 || h.num("conn") != connection ||
-            stamp(h.num("time"), h.num("time", 4)) != loc.record || b.size() < 12)
+            stamp(h.num("time"), h.num("time", 4)) != loc.record)
             return INT64_MIN;
+        auto n = b.size();
+        if (n < 12)
+            return INT64_MIN;
+        if (type != "sensor_msgs/msg/Imu")
+            loc.payloadBytes = detail::payloadLength(type, false, data.data() + b.pos, n, n);
         return stamp(word(&data[b.pos + 4]), word(&data[b.pos + 8]));
     } catch (const std::exception &) {
         return INT64_MIN;
@@ -389,6 +470,7 @@ static ns prefetchedStamp(const Buffer &data, const Locator &loc, unsigned conne
 }
 void Source::bag() {
     Buffer raw;
+    std::map<unsigned, string> types;
     bool sequential = false;
     std::ifstream f(path, std::ios::binary);
     f.seekg(13);
@@ -417,16 +499,17 @@ void Source::bag() {
         case 3:
             indexed = h.num("index_pos") || h.num("index_pos", 4);
             expectedChunks = h.num("chunk_count");
-            if (indexed && bagProgress) {
+            if (indexed && (bagProgress || prefetchHeaders)) {
                 Json summary;
                 try {
                     u64 offset = h.num("index_pos") + (u64(h.num("index_pos", 4)) << 32);
-                    summary = bagSummary(path, offset, end, expectedChunks, cancel);
+                    summary = bagSummary(path, offset, end, expectedChunks, cancel, types);
                 } catch (const std::exception &) {
                     checkpoint(cancel);
                 }
                 if (!summary.empty()) {
-                    bagProgress(summary, 0, expectedChunks);
+                    if (bagProgress)
+                        bagProgress(summary, 0, expectedChunks);
                     // Bound automatic read-ahead. Large sources retain sparse discovery.
                     sequential = end <= (2ull << 30);
                 }
@@ -469,7 +552,7 @@ void Source::bag() {
                 for (unsigned j = 0; j < n; j += 12) {
                     Locator loc{stamp(word(&b[j]), word(&b[j + 4])), word(&b[j + 8]),
                                 unsigned(chunks.size() - 1)};
-                    loc.rosHeader = prefetchedStamp(raw, loc, conn);
+                    loc.rosHeader = prefetchedStamp(raw, loc, conn, types[conn]);
                     rows.push_back(loc);
                 }
             }
@@ -583,7 +666,22 @@ void Source::sqlite() {
     }
     expandOrbvi(*this);
 }
-Buffer Source::read(const Topic &t, u64 row, size_t prefix) {
+unsigned Source::payloadSize(const Topic &t, u64 row) {
+    auto cachedSize = t.rows.at(row).payloadBytes;
+    if (cachedSize != UINT32_MAX)
+        return cachedSize;
+    if (t.orbvi)
+        return orbviPayloadSize(*this, t, row);
+    if (t.encoding == "file")
+        return filePayloadSize(*this, t, row);
+    if (t.encoding == "ros1" || t.encoding == "cdr") {
+        size_t size = 0;
+        auto b = read(t, row, 512, &size);
+        return detail::payloadLength(t.type, t.encoding == "cdr", b.data(), b.size(), size);
+    }
+    return UINT32_MAX;
+}
+Buffer Source::read(const Topic &t, u64 row, size_t prefix, size_t *messageSize) {
     checkpoint(cancel);
     auto loc = t.rows.at(row);
     if (t.encoding == "ros1") {
@@ -593,7 +691,10 @@ Buffer Source::read(const Topic &t, u64 row, size_t prefix) {
                     std::find(t.sources.begin(), t.sources.end(),
                               "conn:" + to_string(h.num("conn"))) != t.sources.end(),
                 "invalid chunk locator");
-        auto size = std::min<size_t>(prefix, b.size());
+        auto length = b.size();
+        if (messageSize)
+            *messageSize = length;
+        auto size = std::min<size_t>(prefix, length);
         return Buffer(b.data.begin() + b.pos, b.data.begin() + b.pos + size);
     }
     if (!session || active != loc.volume) {
@@ -602,12 +703,14 @@ Buffer Source::read(const Topic &t, u64 row, size_t prefix) {
     }
     auto &db = *std::static_pointer_cast<Db>(session);
     Buffer b;
-    if (!compressed && prefix != SIZE_MAX && db.prefix(loc.offset, prefix, b))
+    if (!compressed && prefix != SIZE_MAX && db.prefix(loc.offset, prefix, b, messageSize))
         return b;
     db.query("select data from messages where id=" + to_string(loc.offset), [&](auto q) {
         auto p = (const Byte *)sqlite3_column_blob(q, 0);
         int n = sqlite3_column_bytes(q, 0);
         require(n > 0 && p, "empty message");
+        if (messageSize)
+            *messageSize = size_t(n);
         b.assign(p, p + (compressed ? size_t(n) : std::min<size_t>(prefix, n)));
     });
     require(!b.empty(), "message disappeared");
@@ -617,6 +720,8 @@ Buffer Source::read(const Topic &t, u64 row, size_t prefix) {
     require(n <= limit, "Zstd message size");
     Buffer out(n);
     require(ZSTD_decompress(out.data(), n, b.data(), b.size()) == n, "Zstd message decode");
+    if (messageSize)
+        *messageSize = out.size();
     if (out.size() > prefix)
         out.resize(prefix);
     return out;

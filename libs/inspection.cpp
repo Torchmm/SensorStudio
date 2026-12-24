@@ -29,8 +29,15 @@ ns at(Source &s, const Topic &t, u64 row, const Json &cfg) {
     checkpoint(s.cancel);
     if (s.sbin)
         return s.sbin->at(t.name, row).t;
+    if (t.encoding == "file") {
+        valid(t.kind == Kind::Imu || t.rows[row].offset, "missing time");
+        return t.rows[row].record;
+    }
     if (cfg.value("time_source", "") == "record")
         return t.rows[row].record;
+    if (t.encoding == "ros1" && t.rows[row].rosHeader != INT64_MIN &&
+        cfg.value("time_source", "header") == "header")
+        return t.rows[row].rosHeader;
     if (t.encoding == "cdr" || t.encoding == "ros1")
         return rosTime(s, t, row, cfg.value("time_source", "header") == "timebase");
     auto f = decode(s, t, row, cfg);
@@ -38,10 +45,27 @@ ns at(Source &s, const Topic &t, u64 row, const Json &cfg) {
     return f.time;
 }
 } // namespace
-Json estimate(Source &s, const Json &map, const Json &policy, const Json &range, unsigned samples) {
+Json estimate(Source &s, const Json &map, const Json &policy, const Json &range, unsigned samples,
+              const AnalysisIndex *index, Progress progress) {
     valid(samples > 0 && samples <= 4096, "sample count");
     auto channels = validate(s, map.contains("channels") ? map : suggestion(s)).at("channels");
     Window w(range);
+    // A workbench index is in source-row order. Only reuse it for a matching
+    // time basis and stream. Subsetting an export must not shift its origin.
+    std::map<string, const vector<ns> *> times;
+    if (index && !index->stamps.empty()) {
+        for (const auto &cfg : index->channels) {
+            auto key = cfg.at("stream_key").get<string>();
+            auto data = index->stamps.find(key);
+            if (data != index->stamps.end())
+                for (const auto &c : channels)
+                    if (c.at("stream_key") == key && c.at("time_source") == cfg.at("time_source") &&
+                        c.at("clock_id") == cfg.at("clock_id"))
+                        times[key] = &data->second;
+        }
+        if (!range.is_null() && !w.base && times.size() == channels.size())
+            w.base = index->origin;
+    }
     std::set<string> clocks;
     ns origin = INT64_MAX;
     for (auto &c : channels) {
@@ -74,16 +98,33 @@ Json estimate(Source &s, const Json &map, const Json &policy, const Json &range,
         vector<u64> rows;
         const auto &id = c.at("id").get_ref<const string &>();
         auto startRow = sizes.size();
+        const auto *stamps = times[t.key];
+        valid(!stamps || stamps->size() == t.rows.size(), "timestamp index size");
+        auto stage = "统计记录与字节 · " + id;
+        u64 decoded = 0;
         u64 bytes = 0, raw = 0, packed = 0;
         for (u64 i = 0; i < t.rows.size(); i++) {
-            auto stamp = at(s, t, i, c);
+            if (!(i % 1024)) {
+                checkpoint(s.cancel);
+                if (progress)
+                    progress(stage, i, t.rows.size());
+            }
+            auto stamp = stamps ? (*stamps)[i] : at(s, t, i, c);
             if (!w.contains(stamp))
                 continue;
             lo = std::min(lo, stamp);
             hi = std::max(hi, stamp);
             rows.push_back(i);
-            auto size = s.sbin ? s.sbin->at(t.name, i).storedSize()
-                               : t.kind == Kind::Imu ? 56 : decode(s, t, i, c).data.size();
+            u64 size = 56;
+            if (s.sbin)
+                size = s.sbin->at(t.name, i).storedSize();
+            else if (t.kind != Kind::Imu) {
+                size = s.payloadSize(t, i);
+                if (size == UINT32_MAX) {
+                    ++decoded;
+                    size = decode(s, t, i, c).data.size();
+                }
+            }
             sizes.push_back({stamp, &id, size});
             bytes += size;
         }
@@ -93,6 +134,8 @@ Json estimate(Source &s, const Json &map, const Json &policy, const Json &range,
             auto n = std::min<u64>(samples, rows.size());
             for (u64 j = 0; j < n; j++) {
                 checkpoint(s.cancel);
+                if (progress)
+                    progress("抽样试压 · " + id, j, n);
                 auto f = decode(s, t, rows[(2 * j + 1) * rows.size() / (2 * n)], c);
                 raw += f.data.size();
                 try {
@@ -123,6 +166,8 @@ Json estimate(Source &s, const Json &map, const Json &policy, const Json &range,
         records += rows.size();
         report["channels"].push_back({{"id", c.at("id")},
                                       {"records", rows.size()},
+                                      {"indexed_times", bool(stamps)},
+                                      {"size_decodes", decoded},
                                       {"baseline_bytes", to_string(bytes)},
                                       {"payload_bytes", to_string(predicted)},
                                       {"samples", done},
@@ -132,6 +177,9 @@ Json estimate(Source &s, const Json &map, const Json &policy, const Json &range,
     }
     valid(records > 0, "empty selection");
     // Stable ties keep ordinal order even for duplicate sensor timestamps.
+    checkpoint(s.cancel);
+    if (progress)
+        progress("核算时间块和索引", 0, 0);
     std::stable_sort(sizes.begin(), sizes.end(), [](const Sample &a, const Sample &b) {
         return std::tie(a.stamp, *a.id) < std::tie(b.stamp, *b.id);
     });

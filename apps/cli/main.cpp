@@ -173,7 +173,11 @@ Json execute(const vector<string> &a, string &source) {
         return clip(db, fs::u8path(opts.at("--output")), ids, range, {}, {}, chunkLimits(chunks));
     }
     Source s(fs::u8path(source), {},
-             opts.count("--mapping") ? yaml(fs::u8path(opts.at("--mapping"))) : Json::object());
+             opts.count("--mapping") ? yaml(fs::u8path(opts.at("--mapping"))) : Json::object(),
+             [&](Source &bag) {
+                 bag.prefetchHeaders = cmd == "estimate";
+                 return false;
+             });
     Json result;
     if (cmd == "native-stream") {
 #ifdef _WIN32

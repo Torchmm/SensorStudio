@@ -95,7 +95,7 @@ struct Store {
     bool restoreBag(Source &s, const QByteArray &id) const {
         if (id.isEmpty())
             return false;
-        auto payload = read("ros1/" + id);
+        auto payload = read("ros1/lengths-v1/" + id);
         if (payload.isEmpty())
             return false;
         try {
@@ -138,10 +138,10 @@ struct Store {
                     require(s.add(name, raw, "ros1", md5, def, str()) == i, "index source");
                 auto &rows = s.topics.at(i).rows;
                 auto count = num();
-                require(count <= u64(in.device()->bytesAvailable() / 28), "index row count");
+                require(count <= u64(in.device()->bytesAvailable() / 32), "index row count");
                 rows.reserve(count);
                 for (u64 r = 0; r < count; ++r) {
-                    Locator row{ns(num()), num(), u32(), ns(num())};
+                    Locator row{ns(num()), num(), u32(), u32(), ns(num())};
                     require(row.offset < s.chunks.at(row.volume).raw, "index locator");
                     rows.push_back(row);
                 }
@@ -162,7 +162,7 @@ struct Store {
             return;
         qint64 expected = 0;
         for (auto &t : s.topics)
-            expected += 28ll * t.rows.size() + t.definition.size();
+            expected += 32ll * t.rows.size() + t.definition.size();
         if (expected > cap)
             return;
         QByteArray data;
@@ -188,11 +188,11 @@ struct Store {
             out << quint64(t.rows.size());
             for (auto &row : t.rows)
                 out << quint64(row.record) << quint64(row.offset) << quint32(row.volume)
-                    << quint64(row.rosHeader);
+                    << quint32(row.payloadBytes) << quint64(row.rosHeader);
         }
         out << quint32(!s.warnings.empty());
         if (out.status() == QDataStream::Ok)
-            write("ros1/" + id, data);
+            write("ros1/lengths-v1/" + id, data);
     }
 };
 } // namespace workcache

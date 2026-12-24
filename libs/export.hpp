@@ -12,7 +12,8 @@ struct ExportOptions {
 };
 Json extractStream(Source &, const Topic &, const Path &, const string &, const ExportOptions &);
 Json inspectPoint(const Frame &, u64, std::optional<ns>);
-Json estimate(Source &, const Json &, const Json &, const Json &, unsigned samples = 8);
+Json estimate(Source &, const Json &, const Json &, const Json &, unsigned samples = 8,
+              const AnalysisIndex * = nullptr, Progress = {});
 Json analyzeSet(Source &, const Json &, string, double, Json, bool = false, ns = 0, Progress = {},
                 const AnalysisIndex * = nullptr, bool timingOnly = false);
 Json analyzeChannel(Source &, const Json &, string, string, double, Json, bool, ns, Progress = {},

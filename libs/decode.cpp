@@ -92,8 +92,12 @@ void pointcloud(Frame &f, Wire &w, const Json &cfg) {
 }
 } // namespace
 // Header.stamp ends at byte 12 for both ROS1 and encapsulated ROS2.
-ns rosTime(Source &s, const Topic &t, u64 row, bool base) try {
-    auto bytes = s.read(t, row, base ? (1u << 20) + 32u : 12u);
+ns rosTime(Source &s, const Topic &t, u64 row, bool base, unsigned *payloadBytes) try {
+    size_t total = 0;
+    auto bytes = s.read(t, row, base ? (1u << 20) + 32u : payloadBytes ? 512u : 12u, &total);
+    if (payloadBytes)
+        *payloadBytes = detail::payloadLength(t.type, t.encoding == "cdr", bytes.data(),
+                                              bytes.size(), total);
     Wire wire(bytes, t.encoding == "cdr");
     if (!wire.cdr)
         wire.get();

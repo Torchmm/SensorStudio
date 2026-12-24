@@ -382,3 +382,11 @@ Windows 本地预览包 SensorStudio-Windows-Smooth 已核对主程序与 Releas
 - tests/view_speed.py 对同一 1.2 文件定位 100 次，P95 为 24.88 ms。约 10 秒播放的 625 次界面更新 P95 为 23.15 ms，最长 37.79 ms，无读取错误。这些是本机实测，不代表所有磁盘或采样率。[播放](evidence/v12-desktop.log)
 - tests/large_offsets.py 的 1.1 和 1.2 稀疏文件均通过完整核验，末帧和索引均在 4 GiB 之后。[大文件](evidence/v12-large.log) Windows 包 SensorStudio-Windows-SlamBin12 含双版本样例、协议和安装版 SDK。45 个 PE 依赖、29 条指南命令、隔离 PATH 启动与重新编译的独立测试 6/6 通过。[发布验证](evidence/v12-package.log)
 - 仅使用已有环境。额外的 tools/test_codecs.py 因缺少 Python imagecodecs 未运行，Windows C++ 编解码、JXL 裁剪和跨版互读测试已通过。Ubuntu 与 ARM64 本轮未实测，A15 等跨平台结论保留原状态。后续复测 Linux 双版本兼容、大录包长时间运行和现场 ORBVI 数据。
+
+### 导出数据集 · 容量估算提速
+
+- 在 08b0b28 的 estimate 路径复现。默认只试压 8 帧，但统计原始负载会逐帧解码所有选中的非 IMU 记录，并且重复读取时间。现场录包有 2,805 帧 Livox，合计 56,064,096 个点。工作台现在复用同一映射和时间基准的索引，建索引时同步记录常见 ROS 图像、PointCloud2 和 Livox 的实际负载长度。SlamBin 使用已存长度，四目消息共用组内长度。头部太长或布局不适用时保留解码回退。
+- 估算结果按源文件指纹、映射和通道、区间及起点、压缩参数、样本数和源选项保存。重复估算和导出前检查可复用结果。试压仍按原算法选帧，正式导出保持完整校验。已有 ROS 定位和时间缓存首次升级时会重建，SlamBin 协议保持 1.2。
+- 现场 ROS 1 工作台默认无损估算 291 ms，点击导出时读取估算 10 ms，重启后估算 15 ms。与旧版相同的全量、5 秒选区分别得到 567,900,530 和 10,087,100 B。独立检查已存 1.2 文件的估算用时 34 ms。详见 [测试口径和计时](PERFORMANCE.md)。
+- Windows Release [36 项回归](evidence/estimate-regression.log) 全部通过，另测两档缩放和样本核验。[专项复测](evidence/estimate-cache.log) 覆盖 ROS 1、ROS 2、SlamBin、超长 CDR 头、缓存损坏、选项变化、四目序列化数据。没有 ORBVI 实机录包，本轮未在 Linux 执行。
+- [Windows 预览包 SensorStudio-Windows-QuickEstimate](evidence/estimate-package.log) 已用隔离 PATH 检查 45 个 PE 文件、29 条命令、独立消费者 6/6 和桌面启动，并用包内 CLI 全量校验现场 61,680 条记录。保留原有 Windows 包。

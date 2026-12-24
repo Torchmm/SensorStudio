@@ -290,6 +290,17 @@ void Source::loose() {
     require(!t.rows.empty(), "empty input");
     topics.push_back(std::move(t));
 }
+unsigned filePayloadSize(const Source &s, const Topic &t, u64 row) {
+    const auto &p = s.files.at(t.rows.at(row).volume);
+    auto ext = extension(p);
+    if (ext == ".bmp" || ext == ".pcd")
+        return UINT32_MAX; // on-disk layout differs from the exported frame
+    auto n = fs::file_size(p);
+    require(n > 0 && n <= 512ull << 20, "file frame size");
+    if (t.kind == Kind::PointCloud2)
+        require(n % 16 == 0, "XYZI length");
+    return unsigned(n);
+}
 Frame readFileFrame(Source &s, const Topic &t, u64 row) {
     auto loc = t.rows.at(row);
     auto &opts = s.options;

@@ -37,9 +37,13 @@ struct Timeline {
             lanes.push_back({cfg.at("id"), size_t(&topic - s.topics.data()), cfg});
         }
         size_t total = 0;
-        for (auto &lane : lanes)
-            total += s.topics[lane.topic].rows.size();
-        bool cached = total && saved.size() == qint64(total) * 8;
+        qint64 cacheBytes = 0;
+        for (auto &lane : lanes) {
+            const auto &t = s.topics[lane.topic];
+            total += t.rows.size();
+            cacheBytes += qint64(t.rows.size()) * (t.kind == Kind::Imu ? 8 : 12);
+        }
+        bool cached = total && saved.size() == cacheBytes;
         times.reserve(total);
         QDataStream input(saved);
         for (auto &lane : lanes) {
@@ -49,6 +53,11 @@ struct Timeline {
                 for (size_t r = 0; r < topic.rows.size(); ++r) {
                     qint64 value;
                     input >> value;
+                    if (topic.kind != Kind::Imu) {
+                        quint32 bytes;
+                        input >> bytes;
+                        topic.rows[r].payloadBytes = bytes;
+                    }
                     lane.index.emplace_back(value, r);
                     times.push_back(value);
                 }
@@ -83,10 +92,15 @@ struct Timeline {
             else if (topic.encoding == "ros1" && lane.cfg.at("time_source") == "header" &&
                      topic.rows[row].rosHeader != INT64_MIN)
                 t = topic.rows[row].rosHeader;
-            else if (topic.encoding == "ros1" || topic.encoding == "cdr")
-                t = rosTime(s, topic, row, lane.cfg.at("time_source") == "timebase");
-            else {
+            else if (topic.encoding == "ros1" || topic.encoding == "cdr") {
+                // Reuse the same SQLite blob or inflated chunk while it is open.
+                auto length = topic.kind == Kind::Imu || topic.orbvi
+                                  ? nullptr : &topic.rows[row].payloadBytes;
+                t = rosTime(s, topic, row, lane.cfg.at("time_source") == "timebase", length);
+            } else {
                 auto f = decode(s, topic, row, lane.cfg);
+                if (topic.kind != Kind::Imu && f.data.size() < UINT32_MAX)
+                    topic.rows[row].payloadBytes = unsigned(f.data.size());
                 if (!f.timed) {
                     valid(lanes.size() == 1, "缺少时间，请单独选择通道");
                     timed = false;

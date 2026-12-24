@@ -11,6 +11,7 @@ struct OrbviSource {
         size_t offset = 0, size = 0;
     };
     std::array<Slice, 4> frames;
+    vector<std::array<unsigned, 4>> lengths;
     Buffer bytes;
     ns stamp = 0;
     u64 row = UINT64_MAX;
@@ -132,7 +133,7 @@ void expandOrbvi(Source &source) {
     }
 }
 
-Frame readOrbvi(Source &source, const Topic &t, u64 row) {
+static OrbviSource &groupAt(Source &source, const Topic &t, u64 row) {
     auto &cache = *t.orbvi;
     if (cache.row != row) {
         cache.row = UINT64_MAX;
@@ -140,6 +141,24 @@ Frame readOrbvi(Source &source, const Topic &t, u64 row) {
         parseGroup(cache);
         cache.row = row;
     }
+    return cache;
+}
+
+unsigned orbviPayloadSize(Source &source, const Topic &t, u64 row) {
+    auto &lengths = t.orbvi->lengths;
+    if (lengths.empty())
+        lengths.resize(t.rows.size());
+    auto &sizes = lengths.at(row);
+    if (!sizes.at(t.camera)) {
+        auto &group = groupAt(source, t, row);
+        for (size_t i = 0; i < group.frames.size(); ++i)
+            sizes[i] = unsigned(group.frames[i].size);
+    }
+    return sizes[t.camera];
+}
+
+Frame readOrbvi(Source &source, const Topic &t, u64 row) {
+    auto &cache = groupAt(source, t, row);
     auto &part = cache.frames.at(t.camera);
     Frame f;
     f.header = cache.stamp;

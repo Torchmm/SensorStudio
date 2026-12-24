@@ -1193,12 +1193,45 @@ class Studio : public QWidget {
                 }
             valid(!ids.empty(), "请选择导出通道");
             int n = samples->value();
+            auto index = s == committed ? analysisIndex : nullptr;
+            auto sourceId = s == committed ? identity : QByteArray();
+            auto directory = store;
+            QElapsedTimer elapsed;
+            elapsed.start();
             task(
                 "核对范围并估算容量…",
                 [=](Result &r) {
-                    auto selection = panels::relative(*s, plan, range, analysisIndex.get());
-                    r.info = estimate(*s, m, cfg, selection, n);
+                    auto selection = panels::relative(*s, plan, range, index.get());
+                    auto unchanged = [&] {
+                        if (!sourceId.isEmpty())
+                            valid(workcache::fingerprint(s->path, s->files, s->cancel) == sourceId,
+                                  "数据源已改变，请重新导入后估算");
+                    };
+                    unchanged();
+                    Json request = {{"mapping", m}, {"range", selection}, {"compression", cfg},
+                                    {"samples", n}, {"options", s->options}};
+                    auto key = "estimate/sbin12-v1/" + sourceId + "/" +
+                               workcache::digest(QByteArray::fromStdString(request.dump()));
+                    if (!sourceId.isEmpty()) {
+                        auto data = directory.read(key);
+                        if (!data.isEmpty()) {
+                            auto saved = Json::parse(data.constData(), data.constData() + data.size(),
+                                                     nullptr, false);
+                            if (saved.is_object() && saved.contains("total_bytes") &&
+                                saved.contains("channels") && saved.contains("selection") &&
+                                saved.at("selection") == selection) {
+                                r.info = std::move(saved);
+                                r.hit = true;
+                                return;
+                            }
+                        }
+                    }
+                    r.info = estimate(*s, m, cfg, selection, n, index.get(), r.report);
                     r.info["selection"] = selection;
+                    checkpoint(s->cancel);
+                    unchanged();
+                    if (!sourceId.isEmpty())
+                        directory.write(key, QByteArray::fromStdString(r.info.dump()));
                 },
                 [=](Result r) {
                     auto &j = r.info;
@@ -1217,8 +1250,24 @@ class Studio : public QWidget {
                                        .arg(q(c.at("payload_bytes")))
                                        .arg(q(c.at("fallback")));
                     summary += "\n含时间块表，不含元数据、文件头尾、目录和对齐。封存时另需负载暂存空间。";
-                    message->setText("容量估算已完成");
+                    message->setText(r.hit ? "容量估算已复用" : "容量估算已完成");
 #ifdef STUDIO_UI_TEST
+                    if (viewOnly && qEnvironmentVariableIsSet("STUDIO_ESTIMATE_TEST")) {
+                        qInfo() << "ESTIMATE_MS" << elapsed.elapsed() << "cached" << r.hit
+                                << "export" << exporting;
+                        if (!exporting) {
+                            QFile result(testDir + "/estimate.json");
+                            require(result.open(QIODevice::WriteOnly), "estimate report");
+                            result.write(QByteArray::fromStdString(j.dump()));
+                            auto save = shade->current()->findChild<QPushButton *>("export");
+                            require(save, "export button");
+                            QTimer::singleShot(10, save, &QPushButton::click);
+                        } else {
+                            require(r.hit, "export recalculated estimate");
+                            QCoreApplication::exit(0);
+                        }
+                        return;
+                    }
                     if (qEnvironmentVariableIsSet("STUDIO_TEST_DRAFT")) {
                         require(ids.size() == 2 && j.at("index_bytes") == "11984" && zstdLevel == 9,
                                 "lost export selection or zstd");
@@ -1258,6 +1307,16 @@ class Studio : public QWidget {
         save->setObjectName("export");
 #ifdef STUDIO_UI_TEST
         QTimer::singleShot(70, d, [=] {
+            if (viewOnly && qEnvironmentVariableIsSet("STUDIO_ESTIMATE_TEST")) {
+                samples->setValue(qEnvironmentVariableIntValue("STUDIO_ESTIMATE_TEST"));
+                if (!s->sbin)
+                    choice->setCurrentIndex(qEnvironmentVariableIsSet("STUDIO_ESTIMATE_RAW") ? 0 : 1);
+                if (qEnvironmentVariableIsSet("STUDIO_ESTIMATE_SUBSET"))
+                    list.last()->setChecked(false);
+                last->setText(qEnvironmentVariable("STUDIO_ESTIMATE_END"));
+                submit(false);
+                return;
+            }
             if (qEnvironmentVariableIsSet("STUDIO_TEST_DRAFT")) {
                 for (auto box : list)
                     box->setChecked(box->text().trimmed() == "imu0" || box->text().trimmed() == "cam0");
@@ -1902,7 +1961,7 @@ class Studio : public QWidget {
                 bool cacheable =
                     !id.isEmpty() && !directory.root.isEmpty() && !s->sbin && !s->topics.empty() &&
                     (s->topics.front().encoding == "ros1" || s->topics.front().encoding == "cdr");
-                auto key = "timeline/" + id + "/" + QByteArray::fromStdString(plan.dump());
+                auto key = "timeline/lengths-v1/" + id + "/" + QByteArray::fromStdString(plan.dump());
                 auto data = cacheable ? directory.read(key) : QByteArray();
                 if (!id.isEmpty())
                     valid(workcache::fingerprint(s->path, s->files, s->cancel) == id,
@@ -1912,11 +1971,16 @@ class Studio : public QWidget {
                 if (cacheable && !r.hit && time->timed) {
                     QDataStream out(&data, QIODevice::WriteOnly);
                     for (auto &lane : time->lanes) {
-                        auto &stamps = index->stamps.at(s->topics[lane.topic].key);
-                        if (data.size() + stamps.size() * 8 > workcache::Store::cap)
+                        auto &topic = s->topics[lane.topic];
+                        auto &stamps = index->stamps.at(topic.key);
+                        bool lengths = topic.kind != Kind::Imu;
+                        if (data.size() + stamps.size() * (lengths ? 12 : 8) > workcache::Store::cap)
                             return;
-                        for (auto value : stamps)
-                            out << qint64(value);
+                        for (size_t i = 0; i < stamps.size(); ++i) {
+                            out << qint64(stamps[i]);
+                            if (lengths)
+                                out << quint32(topic.rows[i].payloadBytes);
+                        }
                     }
                     if (out.status() == QDataStream::Ok)
                         directory.write(key, data);
@@ -2023,6 +2087,10 @@ class Studio : public QWidget {
                 };
                 home();
 #ifdef STUDIO_UI_TEST
+                if (viewOnly && qEnvironmentVariableIsSet("STUDIO_ESTIMATE_TEST")) {
+                    QTimer::singleShot(100, this, [this] { budget(true); });
+                    return;
+                }
                 if (viewOnly && qEnvironmentVariableIsSet("STUDIO_DETAIL_TEST")) {
                     QTimer::singleShot(100,this,[this]{testDetail(false);});
                     return;
