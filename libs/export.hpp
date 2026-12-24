@@ -9,6 +9,7 @@ struct ExportOptions {
     Json range = nullptr, cfg = Json::object();
     std::optional<u64> row;
     bool originalUnits = false;
+    bool imuFrdToFlu = false;
 };
 Json extractStream(Source &, const Topic &, const Path &, const string &, const ExportOptions &);
 Json inspectPoint(const Frame &, u64, std::optional<ns>);

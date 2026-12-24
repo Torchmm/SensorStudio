@@ -1,4 +1,5 @@
 #include "export.hpp"
+#include "imu_axes.hpp"
 #include "points.hpp"
 #include <algorithm>
 #include <numeric>
@@ -202,6 +203,8 @@ Json extractStream(Source &s, const Topic &t, const Path &out, const string &for
     valid(!fs::exists(out) && !out.filename().empty(), "target exists or unnamed");
     bool imu = t.kind == Kind::Imu, camera = t.kind == Kind::Image;
     valid(t.reason.empty() && !t.rows.empty(), "disabled or empty channel");
+    if (opts.imuFrdToFlu)
+        valid(imu && !hasFluAxes(s, t.name), "请选择尚未转换的前右下 IMU 通道");
     valid(imu      ? (format == "imu-bin" || format == "csv" || format == "txt")
           : camera ? (format == "original" || format == "png" || format == "jpeg")
                    : (format == "original" || format == "xyzi" || format == "pcd"),
@@ -277,6 +280,8 @@ Json extractStream(Source &s, const Topic &t, const Path &out, const string &for
         auto f = decode(s, t, i, opts.cfg);
         if (imu) {
             require(f.data.size() == 56, "IMU length");
+            if (opts.imuFrdToFlu)
+                rotateImuFrdToFlu(f.data);
             if (format == "imu-bin")
                 file.write((char *)f.data.data(), 56);
             else {
@@ -355,11 +360,14 @@ Json extractStream(Source &s, const Topic &t, const Path &out, const string &for
     else
         fs::rename(dir, out);
 #endif
-    return {{"written", to_string(order.size())},
-            {"format", format},
-            {"order", opts.order},
-            {"losses", allLoss},
-            {"units", opts.originalUnits ? s.options.at("units") : Json(nullptr)}};
+    Json report = {{"written", to_string(order.size())},
+                   {"format", format},
+                   {"order", opts.order},
+                   {"losses", allLoss},
+                   {"units", opts.originalUnits ? s.options.at("units") : Json(nullptr)}};
+    if (opts.imuFrdToFlu)
+        markFluAxes(report);
+    return report;
 }
 Json extract(Source &s, const Topic &t, const Path &p, string format, bool lossy) {
     ExportOptions o;

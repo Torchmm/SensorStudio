@@ -390,3 +390,10 @@ Windows 本地预览包 SensorStudio-Windows-Smooth 已核对主程序与 Releas
 - 现场 ROS 1 工作台默认无损估算 291 ms，点击导出时读取估算 10 ms，重启后估算 15 ms。与旧版相同的全量、5 秒选区分别得到 567,900,530 和 10,087,100 B。独立检查已存 1.2 文件的估算用时 34 ms。详见 [测试口径和计时](PERFORMANCE.md)。
 - Windows Release [36 项回归](evidence/estimate-regression.log) 全部通过，另测两档缩放和样本核验。[专项复测](evidence/estimate-cache.log) 覆盖 ROS 1、ROS 2、SlamBin、超长 CDR 头、缓存损坏、选项变化、四目序列化数据。没有 ORBVI 实机录包，本轮未在 Linux 执行。
 - [Windows 预览包 SensorStudio-Windows-QuickEstimate](evidence/estimate-package.log) 已用隔离 PATH 检查 45 个 PE 文件、29 条命令、独立消费者 6/6 和桌面启动，并用包内 CLI 全量校验现场 61,680 条记录。保留原有 Windows 包。
+
+### 导出数据集 · IMU 前右下转前左上
+
+- 在 000b235 上新增逐路 IMU 换轴复选框。默认关闭，只作用于本次导出。关闭通道同步清除该项。支持从 ROS、文件、SlamBin 导出和裁剪，单流 BIN、CSV、TXT 也可选择。修正单流保存时隐藏的有损确认框对无损输出的拦截。直接 convert 和 clip 支持按输出名指定 `--imu-frd-to-flu`。
+- 小端 56 B 记录仅翻转 ay、az、gy、gz 的符号位。时间、原序号和其他传感器不变。机体系绕 X 轴旋转 180°，世界系不变。同步更新可用的姿态、协方差及 frame_id。SlamBin 记录原 frame_id、imu_frame 和 imu_transform。禁止重复转换本软件已标记为 FLU 的数据，不合并标记不一致的同名 IMU。裸文件无轴标记，需由使用者确认来源。
+- [现场核对](evidence/imu-axes-field.log) 通过工作台选中真实 ROS 1 录包的 IMU，导出 56,069 条。用独立 ROS 解析逐条检查六轴、Header、记录时间、选用时间和序号，Python 对照索引与 CRC，SDK 独立回放全部记录。此测试验证换轴运算，未判断实机安装方向。
+- [Windows Release 回归](evidence/imu-axes-regression.log) 共 37/37 通过。tests/imu_axes.py 检查默认关闭、取消通道、双 IMU 分别选择、ROS 1/2、已压缩文件、单流按钮、裁剪、协方差不可用值及重复转换保护。另测 125% 和 150% 缩放。 [新版 Windows 包](evidence/imu-axes-package.log) SensorStudio-Windows-ImuFLU 已通过 31 条命令、独立消费者 6/6、现场文件完整校验与隔离 PATH 启动。SlamBin 仍为 1.2，SDK 接口未改。本轮仅在已有 Windows 环境实测。

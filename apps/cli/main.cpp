@@ -32,7 +32,8 @@ Json execute(const vector<string> &a, string &source) {
                 "--job",        "--sensor",    "--time",    "--events",     "--order",
                 "--gap-factor", "--format",    "--output",  "--channels",   "--time-ns",
                 "--save-map",   "--samples",   "--seed",    "--quality",    "--intensity-field",
-                "--point",      "--period-ns", "--csv", "--distances", "--preset", "--chunk-ns", "--chunk-bytes"};
+                "--point",      "--period-ns", "--csv", "--distances", "--preset", "--chunk-ns", "--chunk-bytes",
+                "--imu-frd-to-flu"};
             valid(known.count(k) && i + 1 < a.size() && !opts.count(k), "invalid argument " + k);
             opts[k] = a[++i];
         } else {
@@ -45,7 +46,7 @@ Json execute(const vector<string> &a, string &source) {
         {"merge", {"--job"}},
         {"native-stream", {"--mapping", "--channels"}},
         {"inspect", {"--json", "--mapping", "--chunks"}},
-        {"clip", {"--output", "--channels", "--chunk-ns", "--chunk-bytes"}},
+        {"clip", {"--output", "--channels", "--chunk-ns", "--chunk-bytes", "--imu-frd-to-flu"}},
         {"compare", {"--benchmark", "--distances", "--include-reversible", "--topic", "--ordinal", "--json", "--samples", "--seed", "--csv", "--scenes"}},
         {"estimate", {"--mapping", "--json"}},
         {"validate-map", {"--mapping", "--save-map", "--json"}},
@@ -53,7 +54,7 @@ Json execute(const vector<string> &a, string &source) {
          {"--mapping", "--topic", "--stream-key", "--ordinal", "--time-ns", "--json", "--point"}},
         {"convert",
          {"--job", "--output", "--preset", "--mapping", "--format", "--topic", "--order", "--quality",
-          "--allow-lossy", "--intensity-field", "--source-units", "--ordinal", "--chunk-ns", "--chunk-bytes"}},
+          "--allow-lossy", "--intensity-field", "--source-units", "--ordinal", "--chunk-ns", "--chunk-bytes", "--imu-frd-to-flu"}},
         {"analyze",
          {"--sensor", "--mapping", "--order", "--time", "--events", "--gap-factor", "--json",
           "--period-ns", "--variable-rate"}},
@@ -69,6 +70,16 @@ Json execute(const vector<string> &a, string &source) {
         valid(source.empty() && opts.count("--job"), "expected --job");
         auto path = fs::absolute(fs::u8path(opts.at("--job")));
         return cmd == "batch" ? batchJob(path, opts.count("--resume")) : mergeJob(path);
+    }
+    std::set<string> frdToFlu;
+    if (opts.count("--imu-frd-to-flu")) {
+        auto &names = opts.at("--imu-frd-to-flu");
+        valid(!source.empty() && !names.empty() && names.back() != ',',
+              "expected a direct input and IMU channel ids");
+        std::istringstream list(names);
+        string id;
+        while (std::getline(list, id, ','))
+            valid(!id.empty() && frdToFlu.insert(id).second, "empty or duplicate IMU channel");
     }
     Json chunks = Json::object();
     if (opts.count("--chunk-ns"))
@@ -95,7 +106,7 @@ Json execute(const vector<string> &a, string &source) {
                     vector<string> ids;
                     for (auto &t : data.topics)
                         ids.push_back(t.name);
-                    return clip(*data.sbin, dest, ids, range, {}, {}, chunkLimits(chunks));
+                    return clip(*data.sbin, dest, ids, range, {}, {}, chunkLimits(chunks), frdToFlu);
                 }
                 auto plan = map.contains("channels") ? map : suggestion(data);
                 Json ids = Json::array();
@@ -106,7 +117,7 @@ Json execute(const vector<string> &a, string &source) {
                                {{"version", 1}, {"format", "slambin.v1.2"}, {"channels", ids},
                                 {"chunking", chunks},
                                 {"compression", profile(opts.count("--preset") ? opts.at("--preset") : "archive")}},
-                               dest, plan, range);
+                               dest, plan, range, {}, frdToFlu);
             }
             valid(opts.count("--topic") || data.topics.size() == 1, "specify --topic");
             auto &topic =
@@ -126,13 +137,18 @@ Json execute(const vector<string> &a, string &source) {
                 o.order = opts.at("--order");
             if (opts.count("--ordinal"))
                 o.row = integer(opts.at("--ordinal"));
-            if (map.contains("channels") || !range.is_null()) {
+            if (map.contains("channels") || !range.is_null() || !frdToFlu.empty()) {
                 auto cfg = validate(data, map.contains("channels") ? map : suggestion(data)).at("channels");
                 o.range = commonRange(data, cfg, range);
                 for (auto &c : cfg)
                     if (c["stream_key"] == topic.key)
                         o.cfg = c;
                 valid(!o.cfg.empty(), "topic disabled");
+            }
+            if (!frdToFlu.empty()) {
+                valid(frdToFlu.size() == 1 && frdToFlu.count(o.cfg.at("id").get<string>()),
+                      "IMU selection must match the exported channel");
+                o.imuFrdToFlu = true;
             }
             return extractStream(data, topic, dest, opts.at("--format"), o);
         }
@@ -170,7 +186,7 @@ Json execute(const vector<string> &a, string &source) {
         } else
             for (auto &c : db.channels())
                 ids.push_back(c.id);
-        return clip(db, fs::u8path(opts.at("--output")), ids, range, {}, {}, chunkLimits(chunks));
+        return clip(db, fs::u8path(opts.at("--output")), ids, range, {}, {}, chunkLimits(chunks), frdToFlu);
     }
     Source s(fs::u8path(source), {},
              opts.count("--mapping") ? yaml(fs::u8path(opts.at("--mapping"))) : Json::object(),
@@ -381,6 +397,7 @@ static int run(int argc, char **argv) {
                      "[--relative-ns START END] [--channels IDS]\n"
                      "batch --job LIST [--resume]\nmerge --job MANIFEST\n"
                      "SlamBin 1.2 convert/clip options [--chunk-ns N] [--chunk-bytes N]\n"
+                     "Direct convert/clip [--imu-frd-to-flu imu0[,imu1]] rotates selected IMUs only\n"
                      "convert SOURCE --format sbin|imu-bin|csv|txt|original|png|pcd|jpeg|xyzi "
                      "--output PATH [--preset archive|original] [--allow-lossy] [--quality N] [--intensity-field NAME] "
                      "[--mapping MAP] [--topic TOPIC]\n";

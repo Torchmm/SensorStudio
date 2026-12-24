@@ -5,7 +5,7 @@ A03,冲突别名、单通道选择、反选、搜索后全选、重载模板,输
 A04,编造大端、未对齐字段、count > 1、行尾填充、越界和截断,正常样本逐字段正确，坏帧返回具名错误且程序不崩溃。,PASS,Windows x64 MSVC 19.44,docs/evidence/regression.log,大端 CDR、未对齐、count、组织点云、截断和越界
 A05,缺时间、时间为零、多时钟域、同时间不同消息、负数、溢出,不擅自替换或去重。精度、稳定排序、缺失标志和拒绝原因正确。,PASS,Windows x64 MSVC 19.44,docs/evidence/final.log,writer 与 edge_cases 覆盖可选时间、零、负数、冲突、重复和溢出 1.2 重复、负数、回跳和极值见 v12-final.log。
 A06,真实采样缺口与乱序，分别按 Header 和 record 分析,满足 §11.2 两套结果。事件定位读取同一 ordinal，前后原样展示。,PASS,Windows x64 MSVC 19.44,docs/evidence/detail-ui.log,时间域与源序号见 range-core.log、speed-rows.log。缓存与报告回归通过，选区与全段指标对照、单帧直方图见 detail-ui.log。
-A07,工具包参考文件 → SDK，产品导出 → Python 参考校验,双向互读。移走原 Bag 和缓存后重新打开，消息仍可查。,PASS,Windows x64 MSVC 19.44,docs/evidence/demo.log,两个输入全量和裁剪经 Python 逐条核对，独立消费者只接收 sbin 1.2 互读与现场 61680 条核对见 v12-installed.log 和 v12-field.log。
+A07,工具包参考文件 → SDK，产品导出 → Python 参考校验,双向互读。移走原 Bag 和缓存后重新打开，消息仍可查。,PASS,Windows x64 MSVC 19.44,docs/evidence/demo.log,两个输入全量和裁剪经 Python 逐条核对，独立消费者只接收 sbin 1.2 互读与现场 61680 条核对见 v12-installed.log 和 v12-field.log。IMU 前右下转前左上逐条对照现场 56069 条，SDK 全部读回，见 imu-axes-field.log。
 A08,PNG、JPEG、16 位、Bayer、坏图、非连续序列、同名时间,无损像素/压缩负载正确，不能误算填充，不能覆盖同名帧。,PASS,Windows x64 MSVC 19.44,docs/evidence/images.log,已核对 JPEG、PNG、Mono16、Bayer、非连续时间、同时间、损坏拒绝和填充
 A09,单目、四目、IMU 单流、多雷达、关闭所有显示层,无固定 4 通道假定。关闭显示不改变转换数据。拖动不会出现旧任务回写。,PASS,Windows x64 MSVC 19.44,docs/evidence/smooth-final.log,四路同帧复用、六相机两页、120 次切换及 125%/150% 七个界面通过。真实 Bag 和 .sbin 各定位 100 次并播放 20 秒，详见 smooth-gpu.log、smooth-header.log。 新增 ORBVI 四目与 IMU 生成包的分屏、灰度切换和定位，见 orbvi-regression.log、orbvi-gpu.log。未验证实机录包。
 A10,多卷、无索引、压缩、损坏、磁盘已满、导出重名、取消,恢复或报错路径可验证。原文件未改，未完成的结果未冒充成功。,PASS,Windows x64 MSVC 19.44,docs/evidence/disk-retry.log,临时 VHD 实际写满，错误码 5、无残留、源文件不变，重试 517 条。分卷、取消、损坏、重名见 m7.log、memory-build.log。

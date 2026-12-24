@@ -2,7 +2,7 @@
 
 ## 开始
 
-Windows x64 工作台预览包 SensorStudio-Windows-QuickEstimate.zip 解压到本地目录，双击 bin/sensorstudio_gui.exe。程序目录随附 VS 2022 x64 Release 运行库。Qt 插件目录和 DLL 要与程序一起移动。转换请写入新路径，原始资料只读。无需 ROS。原生 ROS 回写另装下文指定的 Python 环境。卸载时保留需要的输出，移除解压目录即可。
+Windows x64 工作台预览包 SensorStudio-Windows-ImuFLU.zip 解压到本地目录，双击 bin/sensorstudio_gui.exe。程序目录随附 VS 2022 x64 Release 运行库。Qt 插件目录和 DLL 要与程序一起移动。转换请写入新路径，原始资料只读。无需 ROS。原生 ROS 回写另装下文指定的 Python 环境。卸载时保留需要的输出，移除解压目录即可。
 
 1. 拖入 fixtures/trial.bag，或打开 fixtures/trial_db3 目录。ROS 2 亦可选 metadata.yaml 或单卷 .db3。目录下有多卷时通过 metadata.yaml 确定顺序。
 2. “导入数据”打开五种入口。Bag 请选“ROS 1 / ROS 2 与多通道映射”。选好文件后，表格显示扫描到的真实话题，双击输出名修改 ID。选中行后点击“预览”查看源记录。“更多设置”可展开搜索、数量、状态、映射模板和逐帧预览。文本消息没有传感器适配。搜索后的全选、反选只改变可见行。加载 examples/mapping.yaml 验证布局、点时间字段和单位。试用模板只适合相应数据，不要直接套到其他设备。
@@ -13,7 +13,7 @@ Windows x64 工作台预览包 SensorStudio-Windows-QuickEstimate.zip 解压到�
 
 ## SlamBin 1.2 时间分块
 
-新导出、裁剪、合并和批量转换均写入 1.2。打开旧文件不会改写原件。桌面打开 1.1 后，选中全部通道、不设区间，裁剪导出到新路径即可升级。原始时间、ordinal 和存储字节保留，已压缩图像与点云不进行二次压缩。旧版 SDK 需要更新后才能读 1.2。
+新导出、裁剪、合并和批量转换均写入 1.2。打开旧文件不会改写原件。桌面打开 1.1 后，选中全部通道、不设区间，裁剪导出到新路径即可升级。默认保留原始时间、ordinal 和存储字节。已压缩图像与点云不进行二次压缩。旧版 SDK 需要更新后才能读 1.2。
 
 跨传感器回放按全局时间索引访问。每路另有源序和时间索引，单独读取 IMU 无需解码图像或点云。每块从首条记录起算，达到 1 秒或下一条会令总和超过 64 MiB 时开启新块。单帧超过目标则独占一块。同一时刻的样本可能跨块。可直接打开 Windows 包内 fixtures/reference_v12.sbin 查看五路数据。
 
@@ -28,6 +28,19 @@ $cli = ".\bin\sensorstudio.exe"
 ```
 
 任务文件使用 `"format": "slambin.v1.2"`，可增加 `"chunking": {"span_ns":"500000000","max_bytes":"33554432"}`。旧任务文件 slambin.v1.1 自动按新版输出，回执的 requested_format 和 format 分别表示请求与实际版本。转换期间请留出原始存储负载暂存和新文件同时存在所需的空间。完整性核验使用 verify --full。字段定义见 [磁盘协议](../sdk/docs/SlamBin_v1.2.md)。
+
+## 导出时转换 IMU 坐标系
+
+在“导出数据集 → 导出通道”中勾选对应通道的“IMU 坐标系转换 · 前右下 (FRD) → 前左上 (FLU)”。每个 IMU 单独选择，默认关闭。取消勾选导出通道时也会清除其换轴选项。单通道导出 BIN、CSV、TXT 时，在“格式转换”中勾选同一选项。仅在确认数据源为 FRD 时使用，不会通过静止重力自动判断。
+
+| 量 | 输入 FRD | 输出 FLU |
+|---|---|---|
+| 加速度 | ax, ay, az | ax, −ay, −az |
+| 角速度 | gx, gy, gz | gx, −gy, −gz |
+
+这相当于绕机体 X 轴旋转 180°，时间、单位、采样顺序和其他传感器不因换轴改变。世界坐标系保持不变，不会执行 NED 到 ENU 的转换。使用外参时请确保算法端采用同一套机体轴。裸 BIN 和文本不含轴标记，重新导入时需自行确认。
+
+SlamBin 导出回执和对应通道元数据包含 `imu_frame = FLU` 以及 `imu_transform` 的来源、目标和轴符号。重开带此标记的文件会禁止重复转换。SDK 直接读出转换后的六轴，不能再翻转一次。包含 ROS 姿态时，按机体到世界的 xyzw 四元数右乘绕 X 轴 180° 的旋转。三组可用协方差按 R C Rᵀ 更新，R = diag(1,−1,−1)。保留不可用标志及未提供的姿态，原非空 frame_id 记入 source_frame_id，新 frame_id 追加 _flu。传感器标定和其他话题保持原样。
 
 ## ORBVI-4P 四目与 IMU
 
@@ -72,7 +85,7 @@ $bag = '.\recording'
 - 转换过程中，状态栏按阶段显示当前源行和总行数。索引合并与校验时不提供虚构的百分比。完成后点击底部“上次导出报告”，可将鼠标移至文件名查看完整位置，或点击“复制输出路径”。可核对耗时、吞吐、各通道输入和过滤数量、已存负载、回退原因与不可逆项，再保存 JSON。报告只保留文件名。取消或失败不会替换上一次成功记录。
 - 导入后首次估算使用工作台的时间索引和帧长度。默认无损归档每路图像或点云试压 8 帧。希望更快得到粗估值时，可以调小“抽样帧数”。原样保留无需试压。超长消息头、特殊布局或压缩源仍可能需要额外读取、解压或解码。
 - 完成估算后直接点“导出”可复用结果，重开相同数据也可复用。改变源文件、映射、勾选的通道、区间、压缩设置或样本数会重新核算。缓存不可用时程序会正常重算。实际导出仍逐帧读取和校验，估算成功不能代替完整性校验。
-- “容量估算”和“导出 .sbin”都能二次勾选通道。每路按区间等距抽取最多 N 帧，按抽样编码前后总字节比乘该通道原始负载。已存 .sbin 裁剪直接累计已存负载。以最晚和最早所选时间差计算 GB/h，计入每条 112 B 索引和预计的时间块目录，未计元数据、文件头尾、目录、对齐和临时空间。抽样估计可能偏离实际，尤其在编码器逐路回退时。仅原样复制存储的 .sbin，不会二次有损编码。
+- “容量估算”和“导出 .sbin”都能二次勾选通道。每路按区间等距抽取最多 N 帧，按抽样编码前后总字节比乘该通道原始负载。已存 .sbin 裁剪直接累计已存负载。以最晚和最早所选时间差计算 GB/h，计入每条 112 B 索引和预计的时间块目录，未计元数据、文件头尾、目录、对齐和临时空间。抽样估计可能偏离实际，尤其在编码器逐路回退时。裁剪已有 .sbin 时，只有显式勾选坐标系转换的 IMU 会换轴，其他通道复制已有负载。
 - 单流格式转换可按源序、稳定时间序输出，使用全段、当前帧或当前选区。PCD 采用 binary，保留字段及组织结构，移除点内和行末填充。XYZI 为四个小端 float32，需授权丢弃额外字段。使用反射率作为强度需显式指定，逐帧损失见 manifest.jsonl。JPEG 需选择质量并允许有损。IMU 文本源可按原数值单位输出，时间仍为 ns。
 - ROS 回写只处理 ROS 输入，需要本机 Python 与指定 rosbags。可用 SENSORSTUDIO_PYTHON 指定解释器路径。跨代 Header.seq 变化需确认。选择区间时须填写终点。默认拒绝覆盖目标。
 
@@ -103,12 +116,15 @@ $cli = ".\bin\sensorstudio.exe"
 & $cli analyze fixtures/trial.bag --mapping examples/mapping.yaml --sensor imu0 --time header --events out/events.csv --json out/header.json
 & $cli compare fixtures/trial.bag --topic /front/mono --samples 8 --seed 17 --json out/metrics.json
 & $cli convert fixtures/imu.csv --mapping examples/imu.yaml --format imu-bin --output out/imu.bin
+& $cli convert fixtures/trial.bag --format sbin --preset original --imu-frd-to-flu imu0 --output out/imu-flu.sbin
+& $cli verify out/imu-flu.sbin --full
 & $cli convert out/from_ros2.sbin --topic cam0 --format png --output out/png
 & $cli batch --job examples/batch.json
 & $cli batch --job examples/batch.json --resume
 & $cli merge --job examples/merge.json
 ```
 
+- 直接使用 convert 或 clip 时，`--imu-frd-to-flu imu0,imu1` 指定需要转换的 IMU 输出名。单流只填写该通道的输出名。此选项不用于 --job。
 - 单路格式支持 IMU 的 csv、txt、imu-bin，图像的 original、png、jpeg，点云的 original、pcd、xyzi 及逐帧清单。IMU 二进制为小端 int64 ns 后跟三轴加速度及三轴角速度共六个 double，每条 56 字节。文本列名和单位见 examples/imu.yaml。BIN 需指定 source_kind 为 imu_bin 或 xyzi。单帧用 timestamp_ns，序列可用 timestamps_ns 文件名表，或文件主名末尾至少 16 位的纳秒值。重名时刻用 ordinal 区分。
 - 试压输入为同一帧，输出独立于原始分析。8 位灰度 PSNR 零误差时 JSON 为 null 且 psnr_infinite 为 true。SSIM 使用 11×11 高斯窗，σ=1.5。差值图按 RGB 绝对差均值放大 8 倍。ORB 最多 1000 点，汉明距离交叉检查，位置差不超过 2 像素为内点，无匹配时比例为 null。多帧 CLI 报告样本行号、计时分位数和总字节。编码计时包含验证。容量粗估含每条 112 字节索引，不含全部元数据。
 - 批量检查点是输出旁的 .done.json，包含任务、输入和输出大小与 CRC、映射。恢复前再次完整校验。CRC 仅用于检测意外变化。坏项独立报错并返回 5。既有结果无有效检查点时须改用新的输出名。合并要求显式共同 clock_id，兼容的同名通道按所选时间、输入清单顺序、原序号合并。新 ordinal 连续，layout.source_id 和 layout.source_ordinal 保存原定位。嵌套合并或映射冲突拒绝。

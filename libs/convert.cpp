@@ -1,4 +1,5 @@
 #include "codecs.hpp"
+#include "imu_axes.hpp"
 #include <slambin/writer.hpp>
 #include <queue>
 #include <chrono>
@@ -14,7 +15,7 @@ struct Stream {
     Json cfg;
     unsigned slot;
     u64 index = 0, written = 0;
-    bool jxl = false;
+    bool jxl = false, rotateImu = false;
     u64 compressed = 0, rawBytes = 0, storedBytes = 0;
     string fallback;
     std::optional<ns> low, high;
@@ -61,7 +62,7 @@ ChunkLimits chunkLimits(const Json &config) {
     return limits;
 }
 Json convert(Source &s, Json job, Path output, const Json &map, const Json &range,
-             Progress progress) try {
+             Progress progress, const std::set<string> &frdToFlu) try {
     auto start = std::chrono::steady_clock::now();
     checkjob(job);
     auto config = job.value("compression", profile("archive"));
@@ -73,6 +74,11 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
     auto ids = job.at("channels").get<vector<string>>();
     std::set<string> wanted(ids.begin(), ids.end());
     valid(!wanted.empty() && wanted.size() == ids.size(), "empty/duplicate channel id");
+    for (const auto &id : frdToFlu) {
+        valid(wanted.count(id) && std::any_of(enabled.begin(), enabled.end(), [&](const Json &c) {
+                  return c.at("id") == id && c.at("kind") == "imu";
+              }), "未选中或不是 IMU 通道 " + id);
+    }
     std::set<string> clocks;
     for (auto &c : enabled)
         clocks.insert(c.at("clock_id").get<string>());
@@ -135,6 +141,9 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
                      {"losses", Json::array()},
                      {"preset", preset},
                      {"compression", config}};
+        bool rotateImu = frdToFlu.count(id) != 0;
+        if (rotateImu)
+            markFluAxes(meta);
         if (t.orbvi)
             meta["camera_id"] = t.camera;
         bool encode = false;
@@ -172,6 +181,7 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
             meta["origin_ns"] = to_string(*origin);
         streams.push_back({&t, c, writer.add(id, encode ? Kind::Jxl : t.kind, meta)});
         streams.back().jxl = encode;
+        streams.back().rotateImu = rotateImu;
         streams.back().fallback = fallback;
     }
     valid(wanted.empty(), "unknown or disabled channel");
@@ -201,6 +211,10 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
                 "source timestamp changed during conversion");
         valid(f.timed, "文件无明确时间，需确认时间来源");
         if ((!low || f.time >= *low) && (!high || f.time < *high)) {
+            if (st.rotateImu) {
+                rotateImuFrdToFlu(f.data);
+                rotateImuLayout(f.layout);
+            }
             st.rawBytes += f.data.size();
             bool shuffled = false;
             if (st.jxl) {
@@ -238,7 +252,7 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
                    {"written", to_string(total)},
                    {"bytes", to_string(fs::file_size(output))},
                    {"preset", preset}};
-    for (auto &st : streams)
+    for (auto &st : streams) {
         report["channels"].push_back(
             {{"id", st.cfg.at("id")},
              {"input", to_string(st.index)},
@@ -257,6 +271,9 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
              {"filtered", to_string(st.index - st.written)},
              {"first_ns", st.low ? Json(to_string(*st.low)) : Json(nullptr)},
              {"last_ns", st.high ? Json(to_string(*st.high)) : Json(nullptr)}});
+        if (st.rotateImu)
+            markFluAxes(report["channels"].back());
+    }
     report["elapsed_ms"] =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     return report;
@@ -269,11 +286,13 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
     throw Error(5, "write", e.what());
 }
 Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Json &range,
-          Cancel stop, Progress progress, ChunkLimits limits) {
+          Cancel stop, Progress progress, ChunkLimits limits, const std::set<string> &frdToFlu) {
     auto start = std::chrono::steady_clock::now();
     valid(!ids.empty(), "no selection");
     std::set<string> wanted(ids.begin(), ids.end());
     valid(wanted.size() == ids.size(), "duplicate channel");
+    for (const auto &id : frdToFlu)
+        valid(wanted.count(id), "未选中 IMU 通道 " + id);
     ns origin = INT64_MAX;
     string clock;
     for (auto &c : db.channels())
@@ -309,6 +328,11 @@ Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Js
     for (auto &c : db.channels())
         if (wanted.erase(c.id)) {
             auto meta = c.meta;
+            bool rotateImu = frdToFlu.count(c.id) != 0;
+            if (rotateImu) {
+                valid(c.kind == Kind::Imu, "不是 IMU 通道 " + c.id);
+                markFluAxes(meta);
+            }
             if (!range.is_null())
                 meta["origin_ns"] = to_string(origin);
             unsigned slot = w.add(c.id, c.kind, std::move(meta));
@@ -322,7 +346,16 @@ Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Js
                 auto r = db.at(c.id, i);
                 if (r.t < lo || (hi && r.t >= *hi))
                     continue;
-                w.appendStored(slot, r);
+                if (rotateImu) {
+                    auto stored = r.stored();
+                    Buffer data(stored.data(), stored.data() + stored.size);
+                    auto layout = r.layout();
+                    rotateImuFrdToFlu(data);
+                    rotateImuLayout(layout);
+                    w.append(slot, {r.ordinal, r.t, r.header_ns, r.record_ns, r.timebase},
+                             data.data(), data.size(), layout);
+                } else
+                    w.appendStored(slot, r);
                 ++kept;
                 bytes += r.storedSize();
                 first = std::min(first.value_or(r.t), r.t);
@@ -335,6 +368,8 @@ Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Js
                                 {"payload_after", to_string(bytes)},
                                 {"first_ns", first ? Json(to_string(*first)) : Json(nullptr)},
                                 {"last_ns", last ? Json(to_string(*last)) : Json(nullptr)}});
+            if (rotateImu)
+                markFluAxes(channels.back());
         }
     valid(wanted.empty() && kept, "unknown channels or empty range");
     if (progress)
@@ -342,7 +377,7 @@ Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Js
     auto count = w.finish();
     return {{"status", "complete"},
             {"written", to_string(count)},
-            {"mode", "copy_stored"},
+            {"mode", frdToFlu.empty() ? "copy_stored" : "copy_stored_with_imu_rotation"},
             {"format", "slambin.v1.2"},
             {"input_format", db.format()},
             {"chunk_count", w.chunkCount()},

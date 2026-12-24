@@ -2,7 +2,12 @@
 
 本次从 M0 顺序推进到 M9。核心导入、映射、转换、校验和独立读回已运行。验收矩阵 30 项中 24 项通过，4 项受阻，2 项未完成全部验证。当前仅供本地试用。
 
-当前包为 SensorStudio-Windows-QuickEstimate。请从新版 bin 目录启动 sensorstudio_gui.exe。旧包保留在原目录。
+当前包为 SensorStudio-Windows-ImuFLU。请从新版 bin 目录启动 sensorstudio_gui.exe。旧包保留在原目录。
+
+## IMU 坐标系转换
+
+- “导出数据集”支持按通道选择前右下 (FRD) 到前左上 (FLU)。默认关闭。选中后，加速度和角速度的 Y、Z 分量反号，X 和时间戳保持不变。
+- 支持从原始输入导出、裁剪已有 SlamBin 文件以及单通道 BIN、CSV、TXT。回执及 SlamBin 通道标有转换信息。已标记为 FLU 的通道不可重复转换。完整约定见 [使用指南](GUIDE.md)。
 
 ## 导出容量估算
 

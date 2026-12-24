@@ -11,6 +11,7 @@
 #include "dialogs.hpp"
 #include "charts.hpp"
 #include "imu_mapping.hpp"
+#include "imu_axes.hpp"
 using namespace studio;
 namespace {
 QString q(const string &v) { return QString::fromUtf8(v.data(), qsizetype(v.size())); }
@@ -1036,11 +1037,28 @@ class Studio : public QWidget {
                                 : "balanced",
                        k > 1 ? k - 1 : 0, k >= 2, zstdLevel);
     }
+    QCheckBox *imuAxisOption(const Source &s, const string &topic, const QString &id,
+                             QCheckBox *include = nullptr) {
+        const bool converted = hasFluAxes(s, topic);
+        auto box = new QCheckBox(converted
+            ? QString("  %1 已是前左上 (FLU)，无需再次转换").arg(id)
+            : QString("  IMU 坐标系转换 · %1    前右下 (FRD) → 前左上 (FLU)").arg(id));
+        box->setObjectName("imuFrdToFlu_" + id);
+        box->setToolTip("仅用于前右下的源数据。加速度、角速度绕 X 轴旋转 180°，时间和单位不变。");
+        box->setEnabled(!converted && (!include || include->isChecked()));
+        if (include && !converted)
+            connect(include, &QCheckBox::toggled, box, [box](bool checked) {
+                if (!checked)
+                    box->setChecked(false);
+                box->setEnabled(checked);
+            });
+        return box;
+    }
     void budget(bool exporting) {
         auto plan = current();
         auto m = plan;
         auto s = src;
-        auto d = surface("导出数据集", 660, 666);
+        auto d = surface("导出数据集", 680, 726);
         d->setObjectName("exportDraft");
         auto form = d->body;
         auto header = new QHBoxLayout;
@@ -1060,7 +1078,7 @@ class Studio : public QWidget {
         choice->setCurrentIndex(preset->currentIndex());
         if (s->sbin) {
             choice->clear();
-            choice->addItem("原样复制存储负载");
+            choice->addItem("保留已有编码");
             choice->setEnabled(false);
         }
         skin::field(header, "存储方案", choice);
@@ -1075,7 +1093,8 @@ class Studio : public QWidget {
         auto imageMode = skin::text("", "section"), cloudMode = skin::text("", "section");
         grid->addWidget(imageMode, 1, 0);
         grid->addWidget(cloudMode, 1, 1);
-        grid->addWidget(skin::text(s->sbin ? "复制负载" : "原始二进制 · 56 B", "section"), 1, 2);
+        auto imuMode = skin::text("六轴 · 56 B", "section");
+        grid->addWidget(imuMode, 1, 2);
         auto controls = new QHBoxLayout;
         controls->setSpacing(9);
         grid->addLayout(controls, 2, 0, 1, 3);
@@ -1108,6 +1127,7 @@ class Studio : public QWidget {
         cells->setVerticalSpacing(12);
         form->addWidget(channels);
         QVector<QCheckBox *> list;
+        QMap<QString, QCheckBox *> rotations;
         for (auto &c : m.at("channels"))
             if (c.at("enabled")) {
                 auto check = new QCheckBox("  " + q(c.at("id")));
@@ -1126,8 +1146,23 @@ class Studio : public QWidget {
                                                    : type == "image" ? "#61a4ff"
                                                                      : "#44e5bc")));
                 cells->addWidget(check, list.size() / 2, list.size() % 2);
+                if (type == "imu")
+                    rotations.insert(id, imuAxisOption(*s, c.at("topic").get<string>(), id, check));
                 list << check;
             }
+        if (!rotations.isEmpty()) {
+            int row = cells->rowCount();
+            for (auto box : rotations) {
+                cells->addWidget(box, row++, 0, 1, 2);
+                connect(box, &QCheckBox::toggled, d, [=] {
+                    bool active = std::any_of(rotations.cbegin(), rotations.cend(),
+                                              [](auto b) { return b->isChecked(); });
+                    imuMode->setText(active ? "转为 FLU · 56 B" : "六轴 · 56 B");
+                });
+            }
+            cells->addWidget(skin::muted("勾选后，加速度和角速度的 X 不变，Y、Z 取反。仅影响本次导出。"),
+                             row, 0, 1, 2);
+        }
         auto title = new QHBoxLayout;
         form->addLayout(title);
         title->addWidget(skin::text("时间区间", "section"), 1);
@@ -1192,6 +1227,10 @@ class Studio : public QWidget {
                         ids.push_back(c.at("id"));
                 }
             valid(!ids.empty(), "请选择导出通道");
+            std::set<string> frdToFlu;
+            for (auto it = rotations.cbegin(); it != rotations.cend(); ++it)
+                if (it.value()->isEnabled() && it.value()->isChecked())
+                    frdToFlu.insert(it.key().toStdString());
             int n = samples->value();
             auto index = s == committed ? analysisIndex : nullptr;
             auto sourceId = s == committed ? identity : QByteArray();
@@ -1249,9 +1288,16 @@ class Studio : public QWidget {
                                        .arg(c.at("records").get<u64>())
                                        .arg(q(c.at("payload_bytes")))
                                        .arg(q(c.at("fallback")));
+                    for (const auto &id : frdToFlu)
+                        summary += "\n" + q(id) + "  前右下 → 前左上（加速度、角速度 Y/Z 取反）";
                     summary += "\n含时间块表，不含元数据、文件头尾、目录和对齐。封存时另需负载暂存空间。";
                     message->setText(r.hit ? "容量估算已复用" : "容量估算已完成");
 #ifdef STUDIO_UI_TEST
+                    if (viewOnly && qEnvironmentVariableIsSet("STUDIO_IMU_AXES")) {
+                        closeSurface();
+                        write(testDir + "/axes.sbin", ids, j.at("selection"), frdToFlu);
+                        return;
+                    }
                     if (viewOnly && qEnvironmentVariableIsSet("STUDIO_ESTIMATE_TEST")) {
                         qInfo() << "ESTIMATE_MS" << elapsed.elapsed() << "cached" << r.hit
                                 << "export" << exporting;
@@ -1296,7 +1342,7 @@ class Studio : public QWidget {
                     if (disk.isReady() && disk.bytesAvailable() >= 0)
                         valid(u64(disk.bytesAvailable()) >= bytes, "可用空间小于估算容量");
                     closeSurface();
-                    write(file, ids, j.at("selection"));
+                    write(file, ids, j.at("selection"), frdToFlu);
                 });
         };
         button(controls, "容量估算", [=] { submit(false); })->setObjectName("small");
@@ -1307,6 +1353,30 @@ class Studio : public QWidget {
         save->setObjectName("export");
 #ifdef STUDIO_UI_TEST
         QTimer::singleShot(70, d, [=] {
+            if (viewOnly && qEnvironmentVariableIsSet("STUDIO_IMU_AXES")) {
+                auto how = qEnvironmentVariable("STUDIO_IMU_AXES");
+                auto box = rotations.value("imu0");
+                require(box && !box->isChecked(), "expected default-off IMU rotation");
+                if (how == "locked") {
+                    require(!box->isEnabled(), "repeated IMU rotation permitted");
+                } else if (how == "rotate") {
+                    for (auto item : list) {
+                        if (item->text().trimmed() == "imu0") {
+                            box->click();
+                            require(box->isChecked(), "cannot enable IMU rotation");
+                            item->click();
+                            require(!box->isEnabled() && !box->isChecked(), "disabled IMU rotation");
+                            item->click();
+                        } else if (qEnvironmentVariableIsSet("STUDIO_IMU_ONLY"))
+                            item->setChecked(false);
+                    }
+                    box->click();
+                    require(box->isChecked(), "IMU rotation not selected");
+                }
+                d->grab().save(testDir + "/imu-axes.png");
+                save->click();
+                return;
+            }
             if (viewOnly && qEnvironmentVariableIsSet("STUDIO_ESTIMATE_TEST")) {
                 samples->setValue(qEnvironmentVariableIntValue("STUDIO_ESTIMATE_TEST"));
                 if (!s->sbin)
@@ -1437,6 +1507,11 @@ class Studio : public QWidget {
         form->addRow("XYZI 强度来源", intensity);
         auto source = new QCheckBox("输出源 IMU 数值单位");
         form->addRow(source);
+        QCheckBox *imuAxes = nullptr;
+        if (kind == Kind::Imu) {
+            imuAxes = imuAxisOption(*s, t.name, q(plan.at("channels").at(i).at("id")));
+            form->addRow(imuAxes);
+        }
         auto lossy = new QCheckBox("接受 JPEG 有损重编码或 XYZI 字段及精度损失");
         form->addRow(lossy);
         auto note = new QLabel;
@@ -1500,7 +1575,9 @@ class Studio : public QWidget {
             o.intensity = intensity->currentText().toStdString();
             o.allowLossy = lossy->isChecked();
             o.originalUnits = source->isEnabled() && source->isChecked();
-            valid(!lossy->isEnabled() || o.allowLossy, "请选择无损格式或明确确认损失");
+            o.imuFrdToFlu = imuAxes && imuAxes->isEnabled() && imuAxes->isChecked();
+            if (format == "jpeg" || format == "xyzi")
+                valid(o.allowLossy, "请选择无损格式或明确确认损失");
             if (scope->currentIndex())
                 o.range = nullptr;
             if (scope->currentIndex() == 2)
@@ -1512,8 +1589,13 @@ class Studio : public QWidget {
             }
             auto fmt = format;
             auto options = o;
-            auto dest =
-                QFileDialog::getSaveFileName(this, kind == Kind::Imu ? "输出文件" : "新建序列目录");
+            QString dest;
+#ifdef STUDIO_UI_TEST
+            if (viewOnly && qEnvironmentVariableIsSet("STUDIO_IMU_SINGLE"))
+                dest = testDir + "/single.bin";
+            else
+#endif
+                dest = QFileDialog::getSaveFileName(this, kind == Kind::Imu ? "输出文件" : "新建序列目录");
             if (dest.isEmpty())
                 return;
             task(
@@ -1526,9 +1608,23 @@ class Studio : public QWidget {
                 [=](Result r) {
                     details->setPlainText(pretty(r.info));
                     closeSurface();
-                    message->setText("单流提取完成");
+                    message->setText(options.imuFrdToFlu ? "单流提取完成 · IMU 已转为前左上 (FLU)"
+                                                         : "单流提取完成");
+#ifdef STUDIO_UI_TEST
+                    if (viewOnly && qEnvironmentVariableIsSet("STUDIO_IMU_SINGLE"))
+                        QCoreApplication::exit(0);
+#endif
                 });
         })->setObjectName("export");
+#ifdef STUDIO_UI_TEST
+        if (viewOnly && qEnvironmentVariableIsSet("STUDIO_IMU_SINGLE"))
+            QTimer::singleShot(70, page, [=] {
+                require(imuAxes && !imuAxes->isChecked(), "IMU single default");
+                imuAxes->click();
+                require(imuAxes->isChecked(), "IMU single unavailable");
+                page->findChild<QPushButton *>("export")->click();
+            });
+#endif
     }
     void showRow(bool inspectOnly = false) {
         int row = table->currentRow();
@@ -2087,7 +2183,20 @@ class Studio : public QWidget {
                 };
                 home();
 #ifdef STUDIO_UI_TEST
-                if (viewOnly && qEnvironmentVariableIsSet("STUDIO_ESTIMATE_TEST")) {
+                if (viewOnly && qEnvironmentVariableIsSet("STUDIO_IMU_SINGLE")) {
+                    QTimer::singleShot(100, this, [this] {
+                        for (size_t i = 0; i < src->topics.size(); ++i)
+                            if (src->topics[i].kind == Kind::Imu && src->topics[i].reason.empty()) {
+                                pick(i, 0);
+                                single();
+                                return;
+                            }
+                        QCoreApplication::exit(2);
+                    });
+                    return;
+                }
+                if (viewOnly && (qEnvironmentVariableIsSet("STUDIO_ESTIMATE_TEST") ||
+                                 qEnvironmentVariableIsSet("STUDIO_IMU_AXES"))) {
                     QTimer::singleShot(100, this, [this] { budget(true); });
                     return;
                 }
@@ -3562,6 +3671,15 @@ class Studio : public QWidget {
     void completeWrite(const Json &info, const QString &path) {
         receiptPath = QFileInfo(path).absoluteFilePath();
         receipt = info;
+#ifdef STUDIO_UI_TEST
+        if (viewOnly && qEnvironmentVariableIsSet("STUDIO_IMU_AXES")) {
+            QFile result(testDir + "/axes.json");
+            require(result.open(QIODevice::WriteOnly), "IMU receipt");
+            result.write(QByteArray::fromStdString(info.dump()));
+            QCoreApplication::exit(0);
+            return;
+        }
+#endif
         bool recorded=remember(3,receiptPath,info);
         details->setPlainText(pretty(info));
         auto bytes = std::stoull(info.at("bytes").get<string>());
@@ -3611,7 +3729,8 @@ class Studio : public QWidget {
                 QString value;
                 if (string(key) == "mode") {
                     auto reason = channel.value("fallback", "");
-                    value = receipt.contains("mode")                  ? "原负载裁剪"
+                    value = channel.contains("imu_transform")          ? "前右下 → 前左上"
+                            : receipt.contains("mode")                  ? "原负载裁剪"
                             : channel.value("lossy", false)           ? "有损 JXL"
                             : !reason.empty()                         ? "保留原帧 · " + q(reason)
                             : channel.value("compressed", "0") == "0" ? "原样"
@@ -3652,7 +3771,8 @@ class Studio : public QWidget {
 #endif
         dlg.exec();
     }
-    void write(QString file, Json selection = nullptr, Json bounds = nullptr) {
+    void write(QString file, Json selection = nullptr, Json bounds = nullptr,
+               std::set<string> frdToFlu = {}) {
         if (file.isEmpty())
             return;
         auto s = src;
@@ -3674,10 +3794,10 @@ class Studio : public QWidget {
         }
         if (s->sbin) {
             task(
-                "按存储负载裁剪…",
+                frdToFlu.empty() ? "按存储负载裁剪…" : "裁剪并转换 IMU 坐标系…",
                 [=](Result &r) {
                     r.info = clip(*s->sbin, pathOf(file), ids.get<vector<string>>(), range,
-                                  s->cancel, r.report);
+                                  s->cancel, r.report, {}, frdToFlu);
                 },
                 [=](Result r) { completeWrite(r.info, file); });
             return;
@@ -3698,11 +3818,13 @@ class Studio : public QWidget {
                                   {"format", "slambin.v1.2"},
                                   {"channels", ids},
                                   {"compression", policy}},
-                                 pathOf(file), m, range, r.report);
+                                 pathOf(file), m, range, r.report, frdToFlu);
             },
             [=](Result r) {
                 completeWrite(r.info, file);
 #ifdef STUDIO_UI_TEST
+                if (viewOnly && qEnvironmentVariableIsSet("STUDIO_IMU_AXES"))
+                    return;
                 grab().save(testDir + "/export.png");
                 showReceipt->click();
                 QCoreApplication::exit(
