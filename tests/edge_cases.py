@@ -42,6 +42,14 @@ def cloud(stride=13,cut=False):
     put("B",1)
     return bytes(4)+bytes(b[:-2] if cut else b)
 
+def livox(endian, last):
+    # Two 19-byte points, a nonzero CDR alignment byte and near-limit timebase.
+    encapsulation = bytes([0, int(endian == "<"), 0, 0])
+    header = struct.pack(endian+"iII4sQIB3sI", 1, 2, 4, b"imu\0", 2**63-11, 2, 7, bytes(3), 2)
+    def point(offset):
+        return struct.pack(endian+"IfffBBB", offset, 1.5, -2, 3, 4, 5, 6)
+    return encapsulation + header + point(1) + b"X" + point(last)
+
 def put32(b,off,v):
     struct.pack_into("<I",b,off,v)
 def crc(b,off,size):
@@ -56,7 +64,22 @@ with tempfile.TemporaryDirectory() as tmp:
         insert into topics values(7,'/pc','sensor_msgs/msg/PointCloud2','cdr');""")
         for i,blob in enumerate([cloud(),cloud(12),cloud(cut=True)]):
             con.execute("insert into messages values(?,7,?,?)",(i,5-i,blob))
+        con.execute("create table message_definitions(topic_type text,encoded_message_definition text)")
+        with closing(sqlite3.connect("file:fixtures/trial_db3/trial_db3.db3?mode=ro", uri=True)) as source:
+            con.executemany("insert into message_definitions values(?,?)",
+                            source.execute("select topic_type,encoded_message_definition from message_definitions"))
+        con.execute("insert into topics values(8,'/solid','livox_ros_driver2/msg/CustomMsg','cdr')")
+        for i, blob in enumerate([livox("<",10), livox(">",10), livox("<",11),
+                                  livox(">",11), livox("<",10)[:-1]]):
+            con.execute("insert into messages values(?,8,?,?)",(i+10,i,blob))
         con.commit()
+    for row in ("0", "1"):
+        points=run("preview",db,"--topic","/solid","--ordinal",row)["points"]
+        assert len(points)==2 and points[1]["offset_time"]==10 and points[1]["x"]==1.5
+    for row in ("2", "3", "4"):
+        bad=run("preview",db,"--topic","/solid","--ordinal",row,code=4)
+        assert bad["topic"]=="/solid" and bad["ordinal"]==row
+    print("PASS Livox CDR padding, both endiannesses, maximum time, overflow and truncation")
     p=run("preview",db,"--topic","/pc")
     assert p["header_ns"]=="-1" and p["record_ns"]=="5"
     assert p["points"]==[dict(xy=[i,-i],time=i*10) for i in range(1,5)]

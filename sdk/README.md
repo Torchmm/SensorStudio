@@ -8,6 +8,8 @@ Writer 使用示例见 [测试](tests/writer.cpp)。add 返回槽号，metadata 
 
 [构建、Windows 验收与限制](../docs/PROGRESS.md) · [1.2 磁盘协议](docs/SlamBin_v1.2.md) · [1.1 兼容规范](docs/SlamBin_v1.1.md)
 
+使用整路图像试压的写入方可以先添加 Kind::Jxl 通道，并按源序 append 已编码的帧。完成该路试压后调用一次 `Writer::resolveImageTrial(slot, fallback, distance)`。fallback 为空字符串时保留已写入帧，distance 为 0 表示无损，1–3 表示已获授权的有损档。fallback 为非空原因时，清空该路暂存记录并把原槽位切换至 Kind::Image，调用方须从头追加选中的原始图像。该操作记录试压字节数及回退原因，其他通道不受影响。无需试压的写入方可沿用原调用流程。
+
 ## 时间块与传感器索引
 
 旧版 SDK 项目请重新编译，安装接入可用 `find_package(SlamBin 1.2 CONFIG REQUIRED)`。1.2 按所选时间、ASCII 传感器 ID、原 ordinal 交错存放负载。库保留源序访问方式，IMU 和图像都通过索引取址。切勿依赖同一传感器的负载物理相邻。

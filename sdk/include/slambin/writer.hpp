@@ -23,6 +23,9 @@ class Writer {
     void append(unsigned slot, Stamp, const Byte *, size_t, const Json &layout,
                 bool shuffled = false);
     void appendStored(unsigned slot, const Record &);
+    // An empty fallback commits the staged JXL frames. A non-empty reason
+    // discards this channel's trial and reopens the same slot for original images.
+    void resolveImageTrial(unsigned slot, const std::string &fallback, int distance);
     u64 finish();
     u64 chunkCount() const { return sealedChunks; }
     void cancel() noexcept;

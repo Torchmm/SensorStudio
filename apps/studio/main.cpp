@@ -3810,15 +3810,20 @@ class Studio : public QWidget {
                                             QMessageBox::No) != QMessageBox::Yes)
             return;
         auto policy = this->policy();
+        auto index = s == committed ? analysisIndex : nullptr;
+        auto sourceId = s == committed ? identity : QByteArray();
         task(
             "转换中  ·  " + preset->currentText() + "，写入并校验",
             [=](Result &r) {
+                if (!sourceId.isEmpty())
+                    valid(workcache::fingerprint(s->path, s->files, s->cancel) == sourceId,
+                          "数据源已改变，请重新导入后导出");
                 r.info = convert(*s,
                                  {{"version", 1},
                                   {"format", "slambin.v1.2"},
                                   {"channels", ids},
                                   {"compression", policy}},
-                                 pathOf(file), m, range, r.report, frdToFlu);
+                                 pathOf(file), m, range, r.report, frdToFlu, index.get());
             },
             [=](Result r) {
                 completeWrite(r.info, file);

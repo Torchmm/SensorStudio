@@ -139,6 +139,37 @@ int main() try {
         check(block[0].t == 5 && block[1].t == 0 && block[2].t == 0);
     }
     fs::remove(out);
+#if SBIN_HAS_IMAGES
+    // Discard a staged JXL trial without disturbing another sensor or
+    // carrying over its ordinals, partial bytes, layout or metadata overrides.
+    {
+        Writer w(out);
+        w.add("i", Kind::Imu, m);
+        auto image = w.add("cam", Kind::Jxl, m);
+        append(w, 5, 12);
+        Byte pixel = 19;
+        w.append(image, {10, 10}, &pixel, 1, Json{{"trial", 1}});
+        w.append(image, {11, 11}, &pixel, 1, Json{{"trial", 2}});
+        w.resolveImageTrial(image, "larger", 0);
+        w.append(image, {0, 1}, &pixel, 1, {{"codec", "raw"}, {"encoding", "mono8"},
+                                           {"width", 1}, {"height", 1}, {"step", 1}});
+        check(w.finish() == 2);
+        Reader db(out);
+        db.verifyFull();
+        auto r = db.at("cam", 0);
+        check(r.channel().kind == Kind::Image && r.channel().meta.at("trial_bytes") == "2" &&
+              r.channel().meta.at("fallback") == "larger" && !r.channel().meta.contains("overrides") &&
+              !r.layout().contains("trial") && r.stored().data()[0] == pixel);
+    }
+    fs::remove(out);
+#endif
+    {
+        Writer w(out);
+        w.add("i", Kind::Imu, m);
+        rejects([&] { w.resolveImageTrial(0, "", 0); });
+        rejects([&] { w.finish(); });
+    }
+    check(!fs::exists(out));
     std::cout << "PASS S02 S05\n";
     return 0;
 } catch (std::exception &e) {

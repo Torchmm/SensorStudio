@@ -27,6 +27,11 @@ struct Error : std::runtime_error {
                                            : "检查输入完整性、消息定义与编码"}};
     }
 };
+// Successful checks in wire parsing should not allocate a diagnostic string.
+inline void require(bool ok, const char *why) {
+    if (!ok)
+        throw Error(4, "read", why);
+}
 inline void require(bool ok, const string &why) {
     if (!ok)
         throw Error(4, "read", why);

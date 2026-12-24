@@ -397,3 +397,11 @@ Windows 本地预览包 SensorStudio-Windows-Smooth 已核对主程序与 Releas
 - 小端 56 B 记录仅翻转 ay、az、gy、gz 的符号位。时间、原序号和其他传感器不变。机体系绕 X 轴旋转 180°，世界系不变。同步更新可用的姿态、协方差及 frame_id。SlamBin 记录原 frame_id、imu_frame 和 imu_transform。禁止重复转换本软件已标记为 FLU 的数据，不合并标记不一致的同名 IMU。裸文件无轴标记，需由使用者确认来源。
 - [现场核对](evidence/imu-axes-field.log) 通过工作台选中真实 ROS 1 录包的 IMU，导出 56,069 条。用独立 ROS 解析逐条检查六轴、Header、记录时间、选用时间和序号，Python 对照索引与 CRC，SDK 独立回放全部记录。此测试验证换轴运算，未判断实机安装方向。
 - [Windows Release 回归](evidence/imu-axes-regression.log) 共 37/37 通过。tests/imu_axes.py 检查默认关闭、取消通道、双 IMU 分别选择、ROS 1/2、已压缩文件、单流按钮、裁剪、协方差不可用值及重复转换保护。另测 125% 和 150% 缩放。 [新版 Windows 包](evidence/imu-axes-package.log) SensorStudio-Windows-ImuFLU 已通过 31 条命令、独立消费者 6/6、现场文件完整校验与隔离 PATH 启动。SlamBin 仍为 1.2，SDK 接口未改。本轮仅在已有 Windows 环境实测。
+
+### Windows 实测 · 导入与导出提速
+
+- 对比 6dcc2fb。ROS 1 读取按段跟踪文件位置，合并顺序读取，校验常见消息头时直接解析字段，其他顺序保留通用解析器。Livox 小端紧凑点直接复制，CDR 补齐字节单独跳过，保留大端解码与点时刻溢出检查。
+- 工作台按通道、时间来源和时钟域复用导入索引。未命中的通道按物理位置合并读取时间。导出仍核对入选帧的时间戳。图像与点云最多同时处理 4 个压缩任务，排队输入负载合计限制 64 MiB，超限单帧独占。此限额不包含编码库工作区、解码像素及暂存文件缓存。读源与写盘由同一线程管理，保持通道源序。
+- Writer 暂存一次图像编码，整路不能获益或不支持时只重读受影响的通道。复用大帧 CRC 计算通道及时间块校验，最终文件仍独立完整校验。Windows 暂存文件使用短期缓存和关闭删除标记。SlamBin 1.2 协议及既有读取接口不变。
+- 现场 1.14 GB ROS 1 录包，无应用缓存且系统文件缓存已预热，四轮导入中位数 1.178 s 降至 0.503 s。全量无损归档 102.82 s 降至 34.94 s。整包和前 20 秒、原样和无损共四组输出 SHA-256 均与旧版一致。详见 [环境、计时口径和结果](PERFORMANCE.md)。
+- [Windows 回归](evidence/io-regression.log) 37/37、[独立 SDK](evidence/io-sdk.log) 13/13、[Windows 预览包 SensorStudio-Windows-FastIO](evidence/io-package.log) 31 条命令、6/6 消费端、隔离启动及 61,680 条完整读回通过。测试覆盖时间索引失配、压缩中取消、试压回退、两种字节序、极值和截断。Ubuntu 与 ARM64 本轮未实测。

@@ -227,14 +227,36 @@ Frame decode(Source &s, const Topic &t, u64 row, const Json &cfg) try {
                   "Livox point_time");
         }
         require(w.get() == n && n <= bytes.size() / 19, "Livox point_num mismatch");
-        for (u64 i = 0; i < n; i++) {
-            auto d = w.get();
-            require(*f.base <= INT64_MAX - d, "Livox point time overflow");
-            put(f.data, d, 4);
-            for (int j = 0; j < 3; j++)
-                put(f.data, w.get(), 4);
-            for (int j = 0; j < 3; j++)
-                put(f.data, w.get(1), 1);
+        // The ROS 1 layout is already the 19-byte little-endian SDK layout.
+        // CDR inserts one byte between points and may require endian conversion.
+        if (!w.big) {
+            const size_t step = w.cdr ? 20 : 19;
+            const size_t size = size_t(n) * 19;
+            auto points = w.take(n ? size_t(n - 1) * step + 19 : 0);
+            if (*f.base > u64(INT64_MAX) - UINT32_MAX)
+                for (size_t i = 0; i < n; ++i) {
+                    auto p = points + step * i;
+                    u64 d = p[0] | (u64(p[1]) << 8) | (u64(p[2]) << 16) | (u64(p[3]) << 24);
+                    require(*f.base <= u64(INT64_MAX) - d, "Livox point time overflow");
+                }
+            if (!w.cdr)
+                f.data.assign(points, points + size);
+            else {
+                f.data.resize(size);
+                for (size_t i = 0; i < n; ++i)
+                    std::memcpy(f.data.data() + 19 * i, points + step * i, 19);
+            }
+        } else {
+            f.data.reserve(size_t(n) * 19);
+            for (u64 i = 0; i < n; i++) {
+                auto d = w.get();
+                require(*f.base <= INT64_MAX - d, "Livox point time overflow");
+                put(f.data, d, 4);
+                for (int j = 0; j < 3; j++)
+                    put(f.data, w.get(), 4);
+                for (int j = 0; j < 3; j++)
+                    put(f.data, w.get(1), 1);
+            }
         }
     }
     require(w.pos == bytes.size() || (w.cdr && bytes.size() - w.pos <= 3),

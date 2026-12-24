@@ -139,6 +139,47 @@ static int run(int argc, char **argv) try {
         std::cout << config["preset"] << " checked payload " << bytes << " index " << total * 112
                   << " rows " << total << std::endl;
     }
+    // Export from the same time snapshot as the desktop. A stale clock or
+    // different timestamp source must force a reread for only that channel.
+    AnalysisIndex index;
+    index.channels = cfg;
+    for (const auto &c : cfg) {
+        const auto &t = src.find(c.at("topic"));
+        auto &times = index.stamps[t.key];
+        for (size_t i = 0; i < t.rows.size(); ++i)
+            times.push_back(decode(src, t, i, c).time);
+    }
+    auto job = Json{{"format", "slambin.v1.2"}, {"version", 1}, {"channels", ids},
+                    {"compression", profile("archive")}};
+    auto reference = dir / "archive.sbin";
+    for (int mismatch = 0; mismatch < 3; ++mismatch) {
+        index.channels = cfg;
+        if (mismatch)
+            index.channels[0][mismatch == 1 ? "clock_id" : "time_source"] = "different";
+        auto out = dir / ("indexed-" + to_string(mismatch) + ".sbin");
+        auto result = convert(src, job, out, mapping, range, {}, {}, &index);
+        for (size_t i = 0; i < cfg.size(); ++i)
+            require(result.at("channels").at(i).at("indexed_times") == (!mismatch || i != 0),
+                    "wrong timestamp index used");
+        std::ifstream a(reference, std::ios::binary), b(out, std::ios::binary);
+        require(a && b && std::equal(std::istreambuf_iterator<char>(a), std::istreambuf_iterator<char>(),
+                                      std::istreambuf_iterator<char>(b), std::istreambuf_iterator<char>()),
+                "indexed export differs");
+    }
+    bool abort = false;
+    src.cancel = [&] { return abort; };
+    auto interrupted = dir / "interrupted.sbin";
+    try {
+        convert(src, job, interrupted, mapping, nullptr, [&](const string &, u64 done, u64) {
+            abort = done >= 64;
+        });
+        throw std::logic_error("in-flight conversion ignored cancel");
+    } catch (const Error &e) {
+        require(e.code == 6 && !fs::exists(interrupted), "partial compressed output published");
+    }
+    for (auto &p : fs::directory_iterator(dir))
+        require(p.path().extension() != ".part", "abandoned compression spool");
+    std::cout << "PASS time index reuse, stale clock rejection, byte parity and in-flight cancellation\n";
     int hits = 0;
     src.cancel = [&] { return ++hits >= 5; };
     auto cancelled = [&](auto work) {

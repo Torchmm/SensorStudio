@@ -3,6 +3,9 @@
 #include <slambin/writer.hpp>
 #include <queue>
 #include <chrono>
+#include <deque>
+#include <future>
+#include <thread>
 
 namespace studio {
 namespace {
@@ -62,7 +65,7 @@ ChunkLimits chunkLimits(const Json &config) {
     return limits;
 }
 Json convert(Source &s, Json job, Path output, const Json &map, const Json &range,
-             Progress progress, const std::set<string> &frdToFlu) try {
+             Progress progress, const std::set<string> &frdToFlu, const AnalysisIndex *index) try {
     auto start = std::chrono::steady_clock::now();
     checkjob(job);
     auto config = job.value("compression", profile("archive"));
@@ -84,7 +87,8 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
         clocks.insert(c.at("clock_id").get<string>());
     valid(clocks.size() == 1, "multiple clocks: split jobs or select common record time");
     std::optional<ns> low, high, origin;
-    std::map<const Topic *, vector<ns>> stamps;
+    std::map<const Topic *, vector<ns>> localTimes;
+    std::map<const Topic *, const vector<ns> *> stamps;
     auto includes = [&](ns stamp) { return (!low || stamp >= *low) && (!high || stamp < *high); };
     if (!range.is_null()) {
         valid(range.is_object() && range.at("mode") == "relative_ns", "range mode");
@@ -94,25 +98,77 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
                   "unknown range key");
         if (range.contains("origin_ns"))
             origin = integer(range.at("origin_ns"));
+        // The workbench keeps timestamps in original row order. Only use the
+        // snapshot if the mapped stream, time source and clock still agree.
         ns earliest = INT64_MAX;
+        struct Track {
+            const Topic *topic;
+            vector<ns> *times;
+            string source, stage;
+        };
+        vector<Track> tracks;
+        using Cursor = std::tuple<unsigned, u64, size_t>;
+        std::priority_queue<Cursor, vector<Cursor>, std::greater<Cursor>> queue;
+        auto enqueue = [&](size_t k) {
+            auto &tr = tracks[k];
+            if (tr.times->size() < tr.topic->rows.size()) {
+                auto &loc = tr.topic->rows[tr.times->size()];
+                queue.emplace(loc.volume, loc.offset, k);
+            }
+        };
+        u64 needed = 0;
         for (auto &c : enabled) {
             if (origin && !wanted.count(c.at("id").get<string>()))
                 continue;
-            auto &topic = s.find(c.at("topic"), c.at("type"), c.at("stream_key"));
-            auto &times = stamps[&topic];
-            times.reserve(topic.rows.size());
-            string source = c.at("time_source");
-            string stage = "时间索引 · " + c.at("id").get<string>();
-            for (u64 i = 0; i < topic.rows.size(); ++i) {
-                checkpoint(s.cancel);
-                if (progress)
-                    progress(stage, i, topic.rows.size());
-                ns stamp = topic.encoding == "file" ? decode(s, topic, i, c).time
-                           : source == "record"     ? topic.rows[i].record
-                                                    : rosTime(s, topic, i, source == "timebase");
-                times.push_back(stamp);
-                earliest = std::min(earliest, stamp);
+            const auto &t = s.find(c.at("topic"), c.at("type"), c.at("stream_key"));
+            if (index) {
+                auto it = index->stamps.find(t.key);
+                if (it != index->stamps.end() && it->second.size() == t.rows.size() &&
+                    std::any_of(index->channels.begin(), index->channels.end(), [&](const Json &cfg) {
+                        return cfg.at("stream_key") == t.key && cfg.at("time_source") == c.at("time_source") &&
+                               cfg.at("clock_id") == c.at("clock_id");
+                    })) {
+                    stamps[&t] = &it->second;
+                    if (!origin && !it->second.empty())
+                        earliest = std::min(earliest, *std::min_element(it->second.begin(), it->second.end()));
+                    continue;
+                }
             }
+            auto &times = localTimes[&t];
+            times.reserve(t.rows.size());
+            stamps[&t] = &times;
+            tracks.push_back({&t, &times, c.at("time_source"),
+                              "时间索引 · " + c.at("id").get<string>()});
+            needed += t.rows.size();
+            enqueue(tracks.size() - 1);
+        }
+        // Without a snapshot, walk selected streams together so a shared
+        // compressed bag chunk is inflated just once for the timestamp pass.
+        u64 done = 0;
+        while (!queue.empty()) {
+            checkpoint(s.cancel);
+
+            auto k = std::get<2>(queue.top());
+            queue.pop();
+            auto &tr = tracks[k];
+            auto i = tr.times->size();
+            if (progress && (!i || done % 512 == 0))
+                progress(tr.stage, done, needed);
+            ++done;
+            auto &t = *tr.topic;
+            auto &loc = t.rows[i];
+            ns ts;
+            if (t.encoding == "file" || tr.source == "record") {
+                valid(t.encoding != "file" || t.kind == Kind::Imu || loc.offset,
+                      "文件无明确时间，需确认时间来源");
+                ts = loc.record;
+            } else if (tr.source == "header" && loc.rosHeader != INT64_MIN)
+                ts = loc.rosHeader;
+            else
+                ts = rosTime(s, t, i, tr.source == "timebase");
+            tr.times->push_back(ts);
+            earliest = std::min(earliest, ts);
+            enqueue(k);
         }
         if (!origin)
             origin = earliest;
@@ -146,99 +202,152 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
             markFluAxes(meta);
         if (t.orbvi)
             meta["camera_id"] = t.camera;
-        bool encode = false;
-        string fallback;
-        if (t.kind == Kind::Image && preset != "original") {
-            u64 before = 0, after = 0;
-            string stage = "图像试压 · " + id;
-            for (u64 i = 0; i < t.rows.size(); i++) {
-                checkpoint(s.cancel);
-                if (progress)
-                    progress(stage, i, t.rows.size());
-                if (low && !includes(stamps.at(&t).at(i)))
-                    continue;
-                auto f = decode(s, t, i, c);
-                if ((low && f.time < *low) || (high && f.time >= *high))
-                    continue;
-                try {
-                    auto packed = encodeImage(f, distance);
-                    before += f.data.size();
-                    after += packed.data.size();
-                } catch (const Error &e) {
-                    fallback = to_string(i) + " " + e.what();
-                    break;
-                }
-            }
-            encode = fallback.empty() && before > 0 && (distance || after < before);
-            if (!encode && fallback.empty())
-                fallback = before ? "no channel size benefit" : "no selected frames";
-            meta["fallback"] = fallback;
-            meta["trial_bytes"] = to_string(after);
-            if (encode && distance)
-                meta["losses"].push_back("JPEG XL D" + to_string(distance));
-        }
+        bool trial = t.kind == Kind::Image && preset != "original";
         if (origin)
             meta["origin_ns"] = to_string(*origin);
-        streams.push_back({&t, c, writer.add(id, encode ? Kind::Jxl : t.kind, meta)});
-        streams.back().jxl = encode;
+        streams.push_back({&t, c, writer.add(id, trial ? Kind::Jxl : t.kind, std::move(meta))});
+        streams.back().jxl = trial;
         streams.back().rotateImu = rotateImu;
-        streams.back().fallback = fallback;
     }
     valid(wanted.empty(), "unknown or disabled channel");
+    const int level = preset == "original" ? 0 : config.at("cloud").at("level").get<int>();
+    auto append = [&](Stream &st, u64 row, const Frame &f, u64 original, bool shuffled) {
+        const auto &t = *st.topic;
+        writer.append(st.slot,
+                      {row, f.time, f.header,
+                       t.encoding == "file" ? std::optional<ns>{}
+                                            : std::optional<ns>{t.rows[row].record},
+                       f.base},
+                      f.data.data(), f.data.size(), f.layout, shuffled);
+        st.compressed += shuffled || st.jxl;
+        st.rawBytes += original;
+        st.storedBytes += f.data.size();
+        st.low = std::min(st.low.value_or(f.time), f.time);
+        st.high = std::max(st.high.value_or(f.time), f.time);
+        ++st.written;
+    };
+
+    // Only detached frame data is sent to codecs. Source and Writer remain
+    // single-owner. Retire in submission order, including on timestamp reversals.
+    struct Packed {
+        Frame frame;
+        bool shuffled = false;
+        string error;
+    };
+    struct Pending {
+        Stream *stream;
+        u64 row, bytes;
+        std::future<Packed> work;
+    };
+    const unsigned workers = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u);
+    constexpr u64 maxQueued = 64ull << 20;
+    std::deque<Pending> pending;
+    u64 queued = 0;
+    auto commit = [&] {
+        checkpoint(s.cancel);
+        auto &item = pending.front();
+        auto &st = *item.stream;
+        auto packed = item.work.get();
+        if (st.fallback.empty()) {
+            if (!packed.error.empty())
+                st.fallback = to_string(item.row) + " " + packed.error;
+            else
+                append(st, item.row, packed.frame, item.bytes, packed.shuffled);
+        }
+        queued -= item.bytes;
+        pending.pop_front();
+    };
+    auto encode = [&](Stream &st, u64 row, Frame f) {
+        auto bytes = f.data.size();
+        while (!pending.empty() && (pending.size() >= workers || queued + bytes > maxQueued))
+            commit();
+        if (!st.fallback.empty())
+            return;
+        auto job = [frame = std::move(f), jxl = st.jxl, distance, level]() mutable {
+            Packed packed;
+            if (jxl) {
+                try {
+                    auto result = encodeImage(frame, distance);
+                    frame.data = std::move(result.data);
+                    frame.layout = std::move(result.layout);
+                } catch (const Error &e) {
+                    if (e.code == 6)
+                        throw;
+                    packed.error = e.what();
+                    return packed;
+                }
+            } else
+                packed.shuffled = encodeCloud(frame, level);
+            packed.frame = std::move(frame);
+            return packed;
+        };
+        auto policy = workers == 1 || bytes > maxQueued ? std::launch::deferred
+                                                       : std::launch::async | std::launch::deferred;
+        pending.push_back({&st, row, bytes, std::async(policy, std::move(job))});
+        queued += bytes;
+        if (bytes > maxQueued)
+            commit();
+    };
+
     auto later = [](const Stream *a, const Stream *b) { return a->key() > b->key(); };
     std::priority_queue<Stream *, vector<Stream *>, decltype(later)> queue(later);
-    u64 scanned = 0, rows = 0;
+    u64 rows = 0;
     for (auto &st : streams) {
         rows += st.topic->rows.size();
         queue.push(&st);
     }
-    while (!queue.empty()) {
-        auto &st = *queue.top();
-        queue.pop();
-        auto &t = *st.topic;
-        auto row = st.index;
-        checkpoint(s.cancel);
-        if (progress)
-            progress("转换记录", scanned, rows);
-        ++scanned;
-        if (low && !includes(stamps.at(&t).at(row))) {
-            if (++st.index < t.rows.size())
+    auto scan = [&](const string &stage) {
+        u64 scanned = 0;
+        while (!queue.empty()) {
+            checkpoint(s.cancel);
+            auto &st = *queue.top();
+            queue.pop();
+            auto &t = *st.topic;
+            auto row = st.index++;
+            if (st.index < t.rows.size())
                 queue.push(&st);
-            continue;
-        }
-        auto f = decode(s, t, row, st.cfg);
-        require(!low || f.time == stamps.at(&t).at(row),
-                "source timestamp changed during conversion");
-        valid(f.timed, "文件无明确时间，需确认时间来源");
-        if ((!low || f.time >= *low) && (!high || f.time < *high)) {
+            if (progress && scanned % 64 == 0)
+                progress(stage, scanned, rows);
+            ++scanned;
+            if ((st.jxl && !st.fallback.empty()) || (low && !includes(stamps.at(&t)->at(row))))
+                continue;
+            auto f = decode(s, t, row, st.cfg);
+            require(!low || f.time == stamps.at(&t)->at(row),
+                    "source timestamp changed during conversion");
+            valid(f.timed, "文件无明确时间，需确认时间来源");
             if (st.rotateImu) {
                 rotateImuFrdToFlu(f.data);
                 rotateImuLayout(f.layout);
             }
-            st.rawBytes += f.data.size();
-            bool shuffled = false;
-            if (st.jxl) {
-                auto packed = encodeImage(f, distance);
-                f.data.swap(packed.data);
-                f.layout = std::move(packed.layout);
-            }
-            if ((t.kind == Kind::Livox || t.kind == Kind::PointCloud2) && preset != "original")
-                shuffled = encodeCloud(f, config["cloud"]["level"]);
-            st.compressed += shuffled || st.jxl;
-            st.storedBytes += f.data.size();
-            writer.append(
-                st.slot,
-                {row, f.time, f.header,
-                 t.encoding == "file" ? std::optional<ns>{} : std::optional<ns>{t.rows[row].record},
-                 f.base},
-                f.data.data(), f.data.size(), f.layout, shuffled);
-            st.low = std::min(st.low.value_or(f.time), f.time);
-            st.high = std::max(st.high.value_or(f.time), f.time);
-            ++st.written;
+            if (st.jxl || (level && (t.kind == Kind::Livox || t.kind == Kind::PointCloud2)))
+                encode(st, row, std::move(f));
+            else
+                append(st, row, f, f.data.size(), false);
         }
-        if (++st.index < t.rows.size())
+        while (!pending.empty())
+            commit();
+    };
+    scan("转换记录");
+    // The writer's private channel spool is the trial. Reuse it on success.
+    // Only reread image streams which must retain their original payloads.
+    rows = 0;
+    for (auto &st : streams) {
+        if (!st.jxl)
+            continue;
+        if (st.fallback.empty() && (!st.rawBytes || (!distance && st.storedBytes >= st.rawBytes)))
+            st.fallback = st.rawBytes ? "no channel size benefit" : "no selected frames";
+        writer.resolveImageTrial(st.slot, st.fallback, distance);
+        if (!st.fallback.empty()) {
+            st.jxl = false;
+            st.index = st.written = st.compressed = st.rawBytes = st.storedBytes = 0;
+            st.low.reset();
+            st.high.reset();
             queue.push(&st);
+            rows += st.topic->rows.size();
+        }
     }
+    if (!queue.empty())
+        scan("保留原图");
     valid(std::any_of(streams.begin(), streams.end(), [](auto &st) { return st.written != 0; }),
           "empty selection");
     if (progress)
@@ -259,6 +368,7 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
              {"selected", to_string(st.written)},
              {"skipped", "0"},
              {"failed", "0"},
+             {"indexed_times", low.has_value() && !localTimes.count(st.topic)},
              {"actual_codec", st.jxl ? "jxl" : st.topic->kind == Kind::Imu ? "imu56" :
                               st.compressed == 0 ? "preserve" :
                               st.compressed == st.written ? "byte_shuffle_zstd" : "mixed_raw_zstd"},

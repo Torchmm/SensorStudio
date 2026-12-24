@@ -90,7 +90,7 @@ Json validate(Source &, const Json &);
 Json suggestion(Source &);
 using Progress = std::function<void(const string &, u64, u64)>;
 Json convert(Source &, Json, Path, const Json &, const Json &, Progress = {},
-             const std::set<string> &frdToFlu = {});
+             const std::set<string> &frdToFlu = {}, const AnalysisIndex *index = nullptr);
 Json profile(const string &, int distance = 0, bool allow = false, int level = 3);
 ChunkLimits chunkLimits(const Json &);
 Json clip(const Reader &, const Path &, const vector<string> &, const Json &, Cancel = {},

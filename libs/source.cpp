@@ -48,8 +48,9 @@ struct Fields : std::map<string, string> {
     }
     int op() const { return at("op").at(0); }
 };
-Fields header(std::istream &f) {
+Fields header(std::istream &f, u64 &payload) {
     auto n = length(f);
+    payload += u64(n) + 8; // header length, header bytes and payload length
     require(n <= 4u << 20, "bag header size");
     return Fields(bytes(f, n));
 }
@@ -72,6 +73,24 @@ struct Block {
 ns stamp(unsigned s, unsigned n) {
     require(n < 1000000000, "invalid record nanoseconds");
     return ns(s) * 1000000000 + n;
+}
+// Standard ROS1 messages have a fixed record header. Validate every key,
+// width and opcode in-place. Other field orders still use the general parser.
+struct MessageHeader {
+    unsigned connection;
+    ns record;
+};
+MessageHeader messageHeader(Block &b) {
+    auto n = b.size();
+    auto p = b.data.data() + b.pos;
+    b.pos += n;
+    if (n == 38 && word(p) == 4 && !std::memcmp(p + 4, "op=\x02", 4) &&
+        word(p + 8) == 9 && !std::memcmp(p + 12, "conn=", 5) &&
+        word(p + 21) == 13 && !std::memcmp(p + 25, "time=", 5))
+        return {word(p + 17), stamp(word(p + 30), word(p + 34))};
+    Fields h(Buffer(p, p + n));
+    require(h.op() == 2, "invalid chunk locator");
+    return {h.num("conn"), stamp(h.num("time"), h.num("time", 4))};
 }
 string fingerprint(const string &def) {
     return to_string(crc32(0, (const Byte *)def.data(), unsigned(def.size())));
@@ -185,6 +204,8 @@ Source::Source(Path p, Cancel stop, Json opt, std::function<bool(Source &)> rest
                         c.count ? "" : "空通道",
                         c.kind == Kind::Jxl ? Kind::Image : c.kind};
                 t.sources.push_back(c.meta.at("source_topic"));
+                t.rows.reserve(c.count);
+                t.selectedTimes.reserve(c.count);
                 for (u64 i = 0; i < c.count; i++) {
                     checkpoint(cancel);
                     auto r = sbin->at(c.id, i);
@@ -415,12 +436,13 @@ static Json bagSummary(const Path &path, u64 offset, u64 end, unsigned expected,
     std::map<unsigned, Json> entries;
     std::map<unsigned, u64> counts;
     unsigned seen = 0;
-    while (u64(input.tellg()) < end) {
+    while (offset < end) {
         checkpoint(cancel);
-        auto h = header(input);
+        auto h = header(input, offset);
         auto n = length(input);
-        if (n > 4u << 20)
+        if (offset > end || n > end - offset || n > 4u << 20)
             return {};
+        offset += n;
         auto bytesRead = bytes(input, n);
         if (h.op() == 7) {
             Fields d(bytesRead);
@@ -454,9 +476,8 @@ static ns prefetchedStamp(const Buffer &data, Locator &loc, unsigned connection,
         return INT64_MIN;
     try {
         Block b{data, size_t(loc.offset)};
-        Fields h(b.take());
-        if (h.op() != 2 || h.num("conn") != connection ||
-            stamp(h.num("time"), h.num("time", 4)) != loc.record)
+        auto h = messageHeader(b);
+        if (h.connection != connection || h.record != loc.record)
             return INT64_MIN;
         auto n = b.size();
         if (n < 12)
@@ -472,9 +493,21 @@ void Source::bag() {
     Buffer raw;
     std::map<unsigned, string> types;
     bool sequential = false;
-    std::ifstream f(path, std::ios::binary);
-    f.seekg(13);
+    // Track the cursor explicitly. tellg on some filebuf implementations
+    // synchronizes the underlying file for every section of a sequential scan.
     const auto end = fs::file_size(path);
+    vector<char> readAhead((bagProgress || prefetchHeaders) && end <= (2ull << 30)
+                               ? 1u << 20 : 8192u);
+    std::ifstream f;
+#ifndef _WIN32
+    f.rdbuf()->pubsetbuf(readAhead.data(), readAhead.size());
+#endif
+    f.open(path, std::ios::binary);
+#ifdef _WIN32
+    f.rdbuf()->pubsetbuf(readAhead.data(), readAhead.size());
+#endif
+    u64 cursor = 13;
+    f.seekg(cursor);
     std::map<unsigned, unsigned> ids;
     std::map<unsigned, vector<Locator>> index;
     auto connection = [&](const Fields &h, const Fields &d) {
@@ -488,12 +521,13 @@ void Source::bag() {
     u64 expectedRows = 0;
     unsigned seenChunks = 0, expectedChunks = 0;
     std::map<unsigned, u64> reported;
-    while (u64(f.tellg()) < end) {
+    while (cursor < end) {
         checkpoint(cancel);
-        auto h = header(f);
+        auto h = header(f, cursor);
         auto n = length(f);
-        u64 start = f.tellg();
+        u64 start = cursor;
         require(start <= end && n <= end - start, "truncated bag section");
+        cursor += n;
         bool consumed = false;
         switch (h.op()) {
         case 3:
@@ -549,10 +583,11 @@ void Source::bag() {
                 auto b = bytes(f, n);
                 auto conn = h.num("conn");
                 auto &rows = index[conn];
+                const auto &type = types[conn];
                 for (unsigned j = 0; j < n; j += 12) {
                     Locator loc{stamp(word(&b[j]), word(&b[j + 4])), word(&b[j + 8]),
                                 unsigned(chunks.size() - 1)};
-                    loc.rosHeader = prefetchedStamp(raw, loc, conn, types[conn]);
+                    loc.rosHeader = prefetchedStamp(raw, loc, conn, type);
                     rows.push_back(loc);
                 }
             }
@@ -686,10 +721,10 @@ Buffer Source::read(const Topic &t, u64 row, size_t prefix, size_t *messageSize)
     auto loc = t.rows.at(row);
     if (t.encoding == "ros1") {
         Block b{chunk(loc.volume), size_t(loc.offset)};
-        Fields h(b.take());
-        require(h.op() == 2 && stamp(h.num("time"), h.num("time", 4)) == loc.record &&
+        auto h = messageHeader(b);
+        require(h.record == loc.record &&
                     std::find(t.sources.begin(), t.sources.end(),
-                              "conn:" + to_string(h.num("conn"))) != t.sources.end(),
+                              "conn:" + to_string(h.connection)) != t.sources.end(),
                 "invalid chunk locator");
         auto length = b.size();
         if (messageSize)

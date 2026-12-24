@@ -2,7 +2,7 @@
 
 ## 开始
 
-Windows x64 工作台预览包 SensorStudio-Windows-ImuFLU.zip 解压到本地目录，双击 bin/sensorstudio_gui.exe。程序目录随附 VS 2022 x64 Release 运行库。Qt 插件目录和 DLL 要与程序一起移动。转换请写入新路径，原始资料只读。无需 ROS。原生 ROS 回写另装下文指定的 Python 环境。卸载时保留需要的输出，移除解压目录即可。
+Windows x64 工作台预览包 SensorStudio-Windows-FastIO.zip 解压到本地目录，双击 bin/sensorstudio_gui.exe。程序目录随附 VS 2022 x64 Release 运行库。Qt 插件目录和 DLL 要与程序一起移动。转换请写入新路径，原始资料只读。无需 ROS。原生 ROS 回写另装下文指定的 Python 环境。卸载时保留需要的输出，移除解压目录即可。
 
 1. 拖入 fixtures/trial.bag，或打开 fixtures/trial_db3 目录。ROS 2 亦可选 metadata.yaml 或单卷 .db3。目录下有多卷时通过 metadata.yaml 确定顺序。
 2. “导入数据”打开五种入口。Bag 请选“ROS 1 / ROS 2 与多通道映射”。选好文件后，表格显示扫描到的真实话题，双击输出名修改 ID。选中行后点击“预览”查看源记录。“更多设置”可展开搜索、数量、状态、映射模板和逐帧预览。文本消息没有传感器适配。搜索后的全选、反选只改变可见行。加载 examples/mapping.yaml 验证布局、点时间字段和单位。试用模板只适合相应数据，不要直接套到其他设备。
@@ -28,6 +28,12 @@ $cli = ".\bin\sensorstudio.exe"
 ```
 
 任务文件使用 `"format": "slambin.v1.2"`，可增加 `"chunking": {"span_ns":"500000000","max_bytes":"33554432"}`。旧任务文件 slambin.v1.1 自动按新版输出，回执的 requested_format 和 format 分别表示请求与实际版本。转换期间请留出原始存储负载暂存和新文件同时存在所需的空间。完整性核验使用 verify --full。字段定义见 [磁盘协议](../sdk/docs/SlamBin_v1.2.md)。
+
+## 导入和导出速度
+
+打开 ROS 1 Bag 时，工作台会先显示话题目录，再校验数据块和建立索引。再次打开未改变的文件会自动复用可用索引。首次打开的耗时仍受存储介质、数据块压缩方式、录包大小和系统文件缓存影响。
+
+导出选区会复用当前工作台相同通道、时钟和时间来源的索引。没有匹配索引时，程序按源文件顺序读取所需时间。无损归档会并行处理图像和点云，保留通过校验的 JPEG XL 编码。若某路图像需保留原始编码，只重读相应相机通道。导出完成前仍会重新打开文件并逐条校验。请预留暂存文件与成品共存的空间。
 
 ## 导出时转换 IMU 坐标系
 

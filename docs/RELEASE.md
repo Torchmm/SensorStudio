@@ -2,7 +2,13 @@
 
 本次从 M0 顺序推进到 M9。核心导入、映射、转换、校验和独立读回已运行。验收矩阵 30 项中 24 项通过，4 项受阻，2 项未完成全部验证。当前仅供本地试用。
 
-当前包为 SensorStudio-Windows-ImuFLU。请从新版 bin 目录启动 sensorstudio_gui.exe。旧包保留在原目录。
+当前包为 SensorStudio-Windows-FastIO。请从新版 bin 目录启动 sensorstudio_gui.exe。旧包保留在原目录。
+
+## 导入和导出提速
+
+- 减少 ROS 1 Bag 扫描中的文件定位和消息头解析。Livox 的小端紧凑点可直接复制，ROS 2 对齐填充单独处理，保留大端路径与时间溢出检查。
+- 工作台选区导出复用时间索引。图像和点云并行压缩，保留各路原序，图像试压成功后直接使用已校验的编码。整路回退、取消和最终完整校验仍然生效。
+- 文件协议保持 SlamBin 1.2。旧文件可直接打开，现有读取程序无需重新编译。使用新增 Writer::resolveImageTrial 的程序请使用本版 SDK 头文件和库。详见 [实测记录](PERFORMANCE.md)。
 
 ## IMU 坐标系转换
 

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <cerrno>
+#include <cstdio>
 #include <numeric>
 #include <random>
 #include <regex>
@@ -23,9 +24,9 @@ unsigned crc(const Byte *data, size_t n, unsigned seed = 0) {
     check(n <= UINT32_MAX, "CRC block size");
     return n ? crc32(seed, data, unsigned(n)) : seed;
 }
-struct Output {
-    std::ofstream f;
+struct FileTarget {
     fs::path volume;
+    explicit FileTarget(const fs::path &p) : volume(p.parent_path()) {}
     [[noreturn]] void failed(const char *stage, size_t requested) const {
         bool full = errno == ENOSPC;
 #ifdef _WIN32
@@ -42,7 +43,10 @@ struct Output {
             msg += " available_bytes=" + std::to_string(space.available);
         throw std::runtime_error(msg);
     }
-    explicit Output(const fs::path &p) : volume(p.parent_path()) {
+};
+struct Output : FileTarget {
+    std::ofstream f;
+    explicit Output(const fs::path &p) : FileTarget(p) {
         f.exceptions(std::ios::badbit | std::ios::failbit);
         try {
             f.open(p, std::ios::binary);
@@ -66,6 +70,49 @@ struct Output {
         return u64(f.tellp());
     }
 };
+// Retain a single handle from staging through assembly. On Windows T hints
+// that dirty pages are short-lived and D removes the private spool on close.
+// The published file always uses a separate, durable output handle.
+struct Spool : FileTarget {
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> file{nullptr, std::fclose};
+    explicit Spool(const fs::path &p) : FileTarget(p) {
+#ifdef _WIN32
+        std::FILE *f = nullptr;
+        _wfopen_s(&f, p.c_str(), L"w+bTD");
+        file.reset(f);
+#else
+        file.reset(std::fopen(p.c_str(), "w+b"));
+#endif
+        if (!file)
+            failed("open spool", 1);
+    }
+    void write(const Byte *p, size_t n) {
+        if (n && std::fwrite(p, 1, n, file.get()) != n)
+            failed("write spool", n);
+    }
+    void seek(u64 offset) {
+        check(offset <= INT64_MAX, "spool offset");
+#ifdef _WIN32
+        auto status = _fseeki64(file.get(), static_cast<__int64>(offset), SEEK_SET);
+#else
+        auto status = ::fseeko(file.get(), static_cast<off_t>(offset), SEEK_SET);
+#endif
+        if (status)
+            failed("seek spool", 1);
+    }
+    void rewindForRead() {
+        if (std::fflush(file.get()))
+            failed("flush spool", 1);
+        seek(0);
+    }
+    void read(Byte *p, size_t n) {
+        check(std::fread(p, 1, n, file.get()) == n, "read spool");
+    }
+    void close() {
+        if (std::fclose(file.release()))
+            failed("close spool", 1);
+    }
+};
 struct Row {
     Stamp stamp;
     u64 size;
@@ -79,9 +126,8 @@ struct Stream {
     Kind kind;
     Json meta;
     fs::path spool;
-    Output payload;
+    Spool payload;
     std::vector<Row> rows;
-    std::ifstream input;
     unsigned payloadCRC = 0;
     u64 bytes = 0, cursor = 0, extra = 0;
     Stream(std::string name, Kind k, Json m, fs::path p)
@@ -136,9 +182,7 @@ struct Writer::Impl {
         u64 bytes = 0;
         for (unsigned i = 0; i < streams.size(); ++i) {
             auto &s = *streams[i];
-            s.payload.close();
-            s.input.open(s.spool, std::ios::binary);
-            check(bool(s.input), "open spool");
+            s.payload.rewindForRead();
             bytes += s.bytes;
             for (u64 j = 0; j < s.rows.size(); ++j) {
                 if (!(j % 4096))
@@ -224,23 +268,28 @@ struct Writer::Impl {
                 auto &s = *streams[ref.slot];
                 auto &r = s.rows[ref.row];
                 if (s.cursor != r.offset)
-                    s.input.seekg(r.offset);
+                    s.payload.seek(r.offset);
                 s.cursor = r.offset + r.size;
                 r.offset = position;
                 for (u64 left = r.size; left;) {
                     poll();
                     auto n = std::min<u64>(left, block.size());
-                    check(bool(s.input.read((char *)block.data(), n)), "read spool");
+                    s.payload.read(block.data(), size_t(n));
                     out.write(block.data(), n);
-                    chunk.crc = crc(block.data(), n, chunk.crc);
+                    if (r.size < 4096)
+                        chunk.crc = crc(block.data(), n, chunk.crc);
                     left -= n;
                 }
+                if (r.size >= 4096)
+                    chunk.crc = crc32_combine(chunk.crc, r.crc, static_cast<z_off_t>(r.size));
                 position += r.size;
             }
         }
         for (auto &s : streams) {
-            s->input.close();
+            s->payload.close();
+#ifndef _WIN32
             fs::remove(s->spool);
+#endif
         }
         out.f.seekp(table + disk::chunkHeader);
         unsigned tableCRC = 0;
@@ -372,11 +421,35 @@ void Writer::append(unsigned i, Stamp stamp, const Byte *p, size_t n, const Json
         s.meta["overrides"][std::to_string(stamp.ordinal)] = std::move(delta);
     }
     s.payload.write(p, n);
-    s.payloadCRC = crc(p, n, s.payloadCRC);
+    auto checksum = crc(p, n);
+    s.payloadCRC = n < 4096 ? crc(p, n, s.payloadCRC)
+                            : crc32_combine(s.payloadCRC, checksum, static_cast<z_off_t>(n));
     check(!shuffled || s.kind == Kind::PointCloud2 || s.kind == Kind::Livox,
           "invalid shuffle flag");
-    s.rows.push_back({stamp, n, crc(p, n), shuffled ? 96u : 0u, s.bytes});
+    s.rows.push_back({stamp, n, checksum, shuffled ? 96u : 0u, s.bytes});
     s.bytes += n;
+} catch (...) {
+    cancel();
+    throw;
+}
+void Writer::resolveImageTrial(unsigned slot, const std::string &fallback, int distance) try {
+    check(bool(state), "writer closed");
+    state->poll();
+    auto &stream = state->streams.at(slot);
+    auto &s = *stream;
+    check(s.kind == Kind::Jxl && distance >= 0 && distance <= 3 &&
+              !s.meta.contains("trial_bytes"), "invalid image trial");
+    s.meta["trial_bytes"] = std::to_string(s.bytes);
+    s.meta["fallback"] = fallback;
+    if (fallback.empty()) {
+        if (distance)
+            s.meta["losses"].push_back("JPEG XL D" + std::to_string(distance));
+        return;
+    }
+    s.payload.close();
+    s.meta.erase("overrides");
+    s.meta["layout"] = Json::object();
+    stream = std::make_unique<Stream>(s.id, Kind::Image, std::move(s.meta), s.spool);
 } catch (...) {
     cancel();
     throw;
