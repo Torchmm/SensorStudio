@@ -581,6 +581,7 @@ void Source::sqlite() {
         if (low <= high)
             previous = high;
     }
+    expandOrbvi(*this);
 }
 Buffer Source::read(const Topic &t, u64 row, size_t prefix) {
     checkpoint(cancel);
@@ -644,6 +645,9 @@ Json Source::catalog() const {
                         {"precision", "exact"},
                         {"supported", t.reason.empty()},
                         {"reason", t.reason}});
+        if (t.orbvi)
+            rows.back().update(Json{{"source_topic", t.groupTopic}, {"camera_id", t.camera},
+                                    {"source_groups", to_string(t.rows.size())}});
     }
     return {{"version", 1}, {"topics", rows}, {"warnings", warnings}};
 }

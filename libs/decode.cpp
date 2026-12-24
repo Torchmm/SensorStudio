@@ -1,63 +1,11 @@
 #include "source.hpp"
+#include "wire.hpp"
 #include <cstring>
 #include <iomanip>
 #include <sstream>
 namespace studio {
 namespace {
-struct Wire {
-    const Buffer &b;
-    bool cdr, big = false;
-    size_t pos = 0;
-    explicit Wire(const Buffer &data, bool ros2) : b(data), cdr(ros2) {
-        if (cdr) {
-            require(b.size() >= 4 && !b[0] && b[1] <= 1, "unsupported CDR header");
-            big = !b[1];
-            pos = 4;
-        }
-    }
-    const Byte *take(size_t n) {
-        require(pos <= b.size() && n <= b.size() - pos, "truncated message");
-        pos += n;
-        return b.data() + pos - n;
-    }
-    u64 get(unsigned n = 4) {
-        if (cdr)
-            pos += (n - (pos - 4) % n) % n;
-        auto p = take(n);
-        u64 v = 0;
-        for (unsigned i = 0; i < n; i++)
-            v |= u64(p[big ? n - 1 - i : i]) << (8 * i);
-        return v;
-    }
-    ns headerStamp() {
-        auto secs = get(), sub = get();
-        require(sub < 1000000000, "invalid Header.stamp");
-        return (cdr ? ns(int32_t(secs)) : ns(secs)) * 1000000000 + ns(sub);
-    }
-    string text() {
-        auto n = get();
-        require(n <= 1 << 20 && (!cdr || n), "string length");
-        auto p = take(n);
-        require(!cdr || p[n - 1] == 0, "invalid CDR string");
-        return string((const char *)p, n - cdr);
-    }
-    Buffer blob() {
-        auto n = get();
-        auto p = take(n);
-        return Buffer(p, p + n);
-    }
-    Json doubles(unsigned n) {
-        Json a = Json::array();
-        while (n--) {
-            auto v = get(8);
-            double d;
-            std::memcpy(&d, &v, 8);
-            require(std::isfinite(d), "non-finite IMU attribute");
-            a.push_back(d);
-        }
-        return a;
-    }
-};
+using detail::Wire;
 void put(Buffer &b, u64 v, unsigned n) {
     for (unsigned j = 0; j < n; j++)
         b.push_back(Byte(v >> (j * 8)));
@@ -180,6 +128,17 @@ Frame decode(Source &s, const Topic &t, u64 row, const Json &cfg) try {
         else
             data = r.stored();
         f.data.assign(data.data(), data.data() + data.size);
+        return f;
+    }
+    if (t.orbvi) {
+        auto f = readOrbvi(s, t, row);
+        auto time = cfg.value("time_source", "header");
+        valid(time == "record" || time == "header", "ORBVI time source");
+        f.time = time == "record" ? t.rows[row].record : f.header.value();
+        if (cfg.contains("image_layout"))
+            for (auto &r : cfg.at("image_layout").items())
+                valid(f.layout.contains(r.key()) && f.layout.at(r.key()) == r.value(),
+                      "ORBVI image layout changed: " + r.key());
         return f;
     }
     auto bytes = s.read(t, row);
@@ -312,6 +271,10 @@ Json preview(Source &s, const Topic &t, u64 row) {
     }
     auto f = decode(s, t, row, Json::object());
     auto &a = f.layout;
+    if (t.orbvi) {
+        j["source_topic"] = t.groupTopic;
+        j["camera_id"] = t.camera;
+    }
     j["layout"] = a;
     j["header_ns"] = f.header ? Json(to_string(*f.header)) : Json(nullptr);
     j["selected_ns"] = f.timed ? Json(to_string(f.time)) : Json(nullptr);

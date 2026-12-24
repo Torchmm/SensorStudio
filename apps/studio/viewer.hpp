@@ -1,5 +1,6 @@
 #pragma once
 #include "source.hpp"
+#include <slambin/orbvi.hpp>
 #include "theme.hpp"
 #include "cloud.hpp"
 #include <QtWidgets>
@@ -538,6 +539,7 @@ class View : public QWidget {
     QLabel *none[3]{};
     QLabel *attributes = new QLabel, *channelInfo = new QLabel;
     QPushButton *mosaic = nullptr;
+    bool showLuma = false;
     QPushButton *axisToggles[3]{};
     QPushButton *scanButton = nullptr, *scanIcon = nullptr;
     QComboBox *cameraPages = nullptr;
@@ -783,7 +785,7 @@ class View : public QWidget {
     LastFrame lastCloud;
     std::map<size_t, LastFrame> lastImages;
     std::optional<std::pair<int, u64>> pinned;
-    std::function<QImage(Source &, const Topic &, u64)> render;
+    std::function<QImage(Source &, const Topic &, u64, bool)> render;
     void refresh() {
         if (tracks)
             tracks->update();
@@ -811,7 +813,7 @@ class View : public QWidget {
         pending = true;
         watcher.setFuture(QtConcurrent::run([this, shown, t, mode = color, density = step,
                                              imuAxes = axes, axisMask = mask, exact = pinned,
-                                             playing = timer.isActive()] {
+                                             playing = timer.isActive(), gray = showLuma] {
             QMutexLocker guard(io.get());
             // Install the read window only for this operation, under the source lock.
             QScopedValueRollback<Source::ChunkWindow *> window(
@@ -876,9 +878,10 @@ class View : public QWidget {
                                              : 0;
                         } else {
                             auto &lastImage = lastImages[i];
-                            if (lastImage.lane != i || lastImage.row != row) {
+                            const bool luma = gray && topic.type == orbvi::messageType;
+                            if (lastImage.lane != i || lastImage.row != row || lastImage.mode != int(luma)) {
                                 ++imageReads;
-                                lastImage = {i, row, 0, 0, {}, render(src, topic, row)};
+                                lastImage = {i, row, int(luma), 0, {}, render(src, topic, row, luma)};
                             }
                             tile.image = lastImage.image;
                             tile.note += QString("   %1 × %2")
@@ -909,6 +912,34 @@ class View : public QWidget {
     std::function<void(QString, QString)> rangeChanged;
     void halt() { pause(); }
 #ifdef STUDIO_UI_TEST
+    void checkOrbvi(QString dir) {
+        ready = [this, dir, phase = 0]() mutable {
+            auto button = findChild<QPushButton *>("orbviLuma");
+            if (failures || !button || !mosaic || !mosaic->isChecked() || lastImages.size() != 4) {
+                QCoreApplication::exit(40);
+                return;
+            }
+            for (auto &entry : lastImages) {
+                auto &item = entry.second;
+                if (item.image.isNull() || !displayed(int(entry.first)) ||
+                    item.image.format() != (showLuma ? QImage::Format_Grayscale8 : QImage::Format_RGB888)) {
+                    QCoreApplication::exit(41);
+                    return;
+                }
+            }
+            if (phase == 0 || phase == 1) {
+                if (!grab().save(dir + (phase ? "/gray.png" : "/color.png"))) {
+                    QCoreApplication::exit(42);
+                    return;
+                }
+                ++phase;
+                button->click();
+            } else if (phase++ == 2) {
+                slider->setValue(slider->maximum());
+            } else
+                QCoreApplication::exit(showLuma ? 43 : 0);
+        };
+    }
     void checkSwitching(QString dir, std::function<bool()> intact) {
         ready = [this, dir, intact, stepNo = 0, expected = -1, reads = u64(0)]() mutable {
             auto click = [](Picture *image, QPointF pt) {
@@ -1158,6 +1189,9 @@ class View : public QWidget {
           render(std::move(renderer)) {
         using namespace skin;
         const auto &data = timeline;
+        const bool hasOrbvi = std::any_of(data.lanes.begin(), data.lanes.end(), [&](const Lane &l) {
+            return src.topics[l.topic].type == orbvi::messageType;
+        });
         auto box = stack(this);
         box->setSpacing(6);
         columns->setHandleWidth(8);
@@ -1252,6 +1286,17 @@ class View : public QWidget {
             h->addWidget(sel);
             h->addStretch();
             if (g == 1) {
+                if (hasOrbvi) {
+                    auto gray = new QPushButton("灰度");
+                    gray->setObjectName("orbviLuma");
+                    gray->setToolTip("ORBVI 灰度预览，NV12 直接读取 Y 平面。导出保留原数据");
+                    gray->setCheckable(true);
+                    h->addWidget(gray);
+                    connect(gray, &QPushButton::toggled, this, [this](bool checked) {
+                        showLuma = checked;
+                        refresh();
+                    });
+                }
                 mosaic = new QPushButton(symbol("grid"), "");
                 mosaic->setToolTip("多画面");
                 mosaic->setFixedWidth(26);
@@ -1386,7 +1431,7 @@ class View : public QWidget {
                         "Consolas;padding:0;}QComboBox::drop-down{width:0;}");
         if (mosaic)
             mosaic->setVisible(choose[1]->count() > 1);
-        if (mosaic && !groups[0] && !groups[2] && choose[1]->count() > 1) {
+        if (mosaic && (hasOrbvi || (!groups[0] && !groups[2])) && choose[1]->count() > 1) {
             QSignalBlocker skip(mosaic);
             mosaic->setChecked(true);
         }

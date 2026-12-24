@@ -19,6 +19,9 @@ struct Topic {
     Json sources = Json::array();
     string definition, digest;
     vector<ns> selectedTimes;
+    string groupTopic;
+    unsigned camera = 0;
+    std::shared_ptr<struct OrbviSource> orbvi;
 };
 struct Source {
     Path path;
@@ -70,6 +73,8 @@ struct Frame {
     Json layout = Json::object();
     Buffer data;
 };
+void expandOrbvi(Source &);
+Frame readOrbvi(Source &, const Topic &, u64);
 Frame readFileFrame(Source &, const Topic &, u64);
 Json extract(Source &, const Topic &, const Path &, string format, bool lossy = false);
 ns rosTime(Source &, const Topic &, u64, bool timebase);

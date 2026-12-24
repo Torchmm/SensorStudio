@@ -124,6 +124,11 @@ def decode(b):
             a.update(meta.get('overrides',{}).get(str(ordinal),{}))
             if k==1:require(l==56 and IMU.unpack(payload)[0]==t,'IMU')
             if k==2 and a['codec']=='raw':require(l==a['height']*a['step'],'image')
+            if k==2 and a['codec']=='nv12':
+                width,height,y,uv=(a[key] for key in ('width','height','stride_y','stride_uv'))
+                require(a['encoding']=='nv12' and width>0 and height>0 and
+                        not (width%2 or height%2) and min(y,uv)>=width and
+                        l==height*y+(height//2)*uv,'NV12')
             if k==6:require(a['codec']=='jxl' and payload.startswith((b'\xff\x0a',b'\0\0\0\x0cJXL ')),'JXL')
             require((v&96)==0 or ((v&96)==96 and k in (3,4)),'codec flags')
             if k==3 and not v&32:require(l==a['height']*a['row_step'] and a['point_step']*a['width']<=a['row_step'],'cloud')

@@ -9,6 +9,31 @@ Writer 使用示例见 [测试](tests/writer.cpp)。add 返回槽号，metadata 
 [构建、Windows 验收与限制](../docs/PROGRESS.md) · [磁盘协议](docs/SlamBin_v1.1.md)
 
 
+## ORBVI-4P 四目读取
+
+链接 `SlamBin::reader` 并包含 `<slambin/orbvi.hpp>`。示例 [orbvi.cpp](examples/orbvi.cpp) 可用 `sbin_orbvi FILE [cam0 cam1 cam2 cam3 [imu0]]` 运行。程序报告组数、图像数、NV12 帧数、首组像素值和 IMU 样本数。完整示例需 SBIN_IMAGES=ON，原始平面和元数据读取无需 Qt、ROS 或 OpenCV。
+
+```cpp
+slambin::Reader db("four.sbin");
+slambin::orbvi::scan(db, [](const slambin::orbvi::Group &g) {
+    for (const auto &frame : g.frames) {
+        if (frame.codec() == "nv12") {
+            auto planes = slambin::orbvi::planes(frame);
+            // 第 r 行从 planes.y.pixels.data() + r * planes.y.stride 开始。
+            // UV 每两行共用一行，使用 planes.strideUV 独立寻址。
+        }
+    }
+    return true;
+}, slambin::orbvi::defaultCameras, "imu0", [](const slambin::Imu &imu) {
+    // 按选定时刻 imu.t 接收实测加速度 imu.accel 和角速度 imu.gyro。
+    return true;
+});
+```
+
+- `orbvi::scan(db, onGroup)` 只读取四路。带 IMU 时要求同一时钟域，按所选时刻顺序回调，任一回调返回 false 即终止。相机数组按 camera_id 0 至 3 排列。组装按原始 ordinal 精确匹配，同步检查组元数据、来源话题、相机号、时基和记录时间。保留重复组号，缺路或不一致时抛出异常。随机访问使用 `orbvi::atOrdinal(db, ordinal, ids)`。单路可用 `Reader::atOrdinal`。
+- 沿用 SlamBin 1.1 目录和索引。类型 2 的新布局以 `codec=encoding=nv12` 标识，width 和 height 为正偶数，stride_y、stride_uv 均至少为 width。逐行 Y 后接交错 UV，字节数为 `stride_y * height + stride_uv * (height / 2)`。平面视图共享原缓冲区所有权。开启图像模块后 `Record::image()` 返回 RGB8。旧版 SDK 需更新才能解码 NV12。
+- 每路通道记录原话题、消息类型和 camera_id。帧布局含相机 frame_id、camera_id、两种步长和 `orbvi` 组字段。组字段含组 frame_id、group_sequence、boot_id、session_id、同步状态、时钟域、各时间来源、同步代次和年龄、估计误差、时间有效性、各路原始及同步时间、曝光微秒及有效位。uint64 以十进制字符串存储。组和子帧共用的 Header 时刻在 `Record::header_ns`。显式有损 JXL 的来源布局通过 `orbvi::sourceLayout(frame.layout())` 读取，无法恢复原始 Y/UV。
+
 ## 传感器与算法输入
 
 [字段访问](include/slambin/fields.hpp) 提供 CloudFields，构造时保留 Cloud.points 的所有权。get 按字段及元素读取未对齐或大端数据，absoluteTime 返回可选纳秒值和不可用原因。Livox 使用 timebase 加 offset_time。toPcl 保留原始 PCLPointCloud2 字段和填充，projectXYZI 返回类型化点云及损失清单。将 reflectivity 用作第四列需要显式传名。

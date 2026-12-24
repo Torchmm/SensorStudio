@@ -242,7 +242,20 @@ Json execute(const vector<string> &a, string &source) {
         result = s.catalog();
     else if (cmd == "preview") {
         valid(opts.count("--topic"), "expected --topic");
-        auto &t = s.find(opts.at("--topic"), "", opts["--stream-key"]);
+        const Topic *group = nullptr;
+        const auto &name = opts.at("--topic");
+        if (opts["--stream-key"].empty()) {
+            bool physical = false;
+            for (const auto &lane : s.topics) {
+                physical |= lane.name == name;
+                if (lane.orbvi && !lane.camera && lane.groupTopic == name) {
+                    valid(!group, "ambiguous ORBVI topic, select a frame stream: " + name);
+                    group = &lane;
+                }
+            }
+            valid(!group || !physical, "ambiguous topic, specify --stream-key: " + name);
+        }
+        const auto &t = group ? *group : s.find(name, "", opts["--stream-key"]);
         u64 row = opts["--ordinal"] == "last"
                       ? t.rows.size() - 1
                       : integer(opts["--ordinal"].empty() ? "0" : opts["--ordinal"]);
@@ -259,6 +272,22 @@ Json execute(const vector<string> &a, string &source) {
             }
         }
         result = preview(s, t, row);
+        if (group) {
+            result["topic"] = name;
+            result["orbvi"] = result.at("layout").at("orbvi");
+            result.erase("camera_id");
+            result.erase("layout");
+            result.erase("bytes");
+            for (const auto &lane : s.topics)
+                if (lane.orbvi == group->orbvi) {
+                    auto frame = preview(s, lane, row);
+                    Json layout = frame.at("layout");
+                    layout.erase("orbvi");
+                    layout["bytes"] = frame.at("bytes");
+                    layout["topic"] = lane.name;
+                    result["frames"].push_back(std::move(layout));
+                }
+        }
         if (opts.count("--point")) {
             valid(t.kind == Kind::Livox || t.kind == Kind::PointCloud2, "point cloud required");
             Json cfg = Json::object();

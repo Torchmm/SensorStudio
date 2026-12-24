@@ -107,7 +107,7 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
         if (!wanted.erase(id))
             continue;
         auto &t = s.find(c.at("topic"), c.at("type"), c.at("stream_key"));
-        Json meta = {{"source_topic", t.name},
+        Json meta = {{"source_topic", t.orbvi ? t.groupTopic : t.name},
                      {"source_type", t.type},
                      {"original_type", t.original},
                      {"source_encoding", t.encoding},
@@ -119,6 +119,8 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
                      {"losses", Json::array()},
                      {"preset", preset},
                      {"compression", config}};
+        if (t.orbvi)
+            meta["camera_id"] = t.camera;
         bool encode = false;
         string fallback;
         if (t.kind == Kind::Image && preset != "original") {

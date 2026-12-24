@@ -363,3 +363,12 @@ tests/view_speed.py 使用 Windows OpenGL、GTX 1050 Ti、真实 Bag 与同源 f
 ### smooth-package · Windows 工作台
 
 Windows 本地预览包 SensorStudio-Windows-Smooth 已核对主程序与 Release 的 SHA-256 一致。tools/verify-dlls.ps1、tests/package_cli.py、tools/verify-package.ps1、tests/parity.py 和隔离 PATH 下的 Qt 离屏启动通过。25 条命令未改变输入哈希，独立 SDK 消费者 5/5，S09 桌面、CLI 与独立程序 517 条一致。sbin_fusion 读取现场 61,680 条记录，2 帧缺前置 IMU，未改动 SDK 交付顺序。 [日志](evidence/smooth-package.log)
+
+### ORBVI-4P · ROS 2 ImageGroup 与独立 SDK
+
+- 以 Torchmm/orbvi-4p-driver 的 1f434fe67023c4943c37e39476cee53cc62f774d 版 ImageGroup.msg、ImageFrame.msg 和发布端为依据。按消息类型导入，单物理话题展开为四条独立相机通道。组内验证相机号、时间戳、编码、尺寸、步长和长度，保留组级时钟、序号、曝光和原始 NV12 填充。支持映射及单路导出、彩色和 Y 平面预览、组级分析。组消息回写 ROS 暂不支持。
+- 协议 1.1 目录与索引不变。类型 2 增加 nv12 布局。新版独立 Reader 支持原始平面视图、RGB 解码、按源 ordinal 重组四路，以及按时间交付图像组和 IMU。映射不能混用时基。显式有损 JXL 保留原始布局，不能还原原平面。
+- Windows Release 的 python tools/check_pack.py、cmake --build --preset windows、ctest --preset windows 全部 34 项和 125%/150% 缩放测试通过。另以 ORBVI_MSG_DIR 指定上游 .msg 重跑 orbvi 与 desktop_orbvi，2/2 通过。逐帧比对 12 组 48 帧与 240 条 IMU，覆盖 CDR 大小端、非紧凑行、无内嵌定义、重命名、损坏消息、重复及缺组、裁剪、别名和通道错序。详见 [回归日志](evidence/orbvi-regression.log)。
+- 640×544、10 Hz 四路和 200 Hz IMU 的生成录包，100 次定位 P95 为 32.53 ms。6 秒播放 376 次界面更新，P95 为 26.80 ms，最长 34.33 ms。此处计数为界面刷新，图像源仍为每路 10 Hz。[播放日志](evidence/orbvi-gpu.log)
+- SensorStudio-Windows-ORBVI 通过 DLL 依赖检查、命令行指南、隔离 PATH 启动和已安装 SDK 的独立工程测试 5/5。随包示例与重新编译的独立四目程序均读回 32 组、128 张 NV12 和 640 条 IMU，五通道共 768 条完整校验通过。[打包日志](evidence/orbvi-package.log)
+- 本次只有按驱动原始定义独立序列化的 ROS 2 SQLite3 测试包。待有设备实录后复测实际采集频率、长录包和现场时钟状态。未新增 Linux 验收结论。

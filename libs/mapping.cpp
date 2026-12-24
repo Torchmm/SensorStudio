@@ -111,6 +111,7 @@ Json validate(Source &s, const Json &map) try {
               defs.value("zero_policy", "keep_and_flag") == "keep_and_flag",
           "unsupported timestamp policy");
     std::set<string> ids, selected;
+    std::map<const OrbviSource *, std::pair<string, string>> groupClocks;
     Json result = Json::array(), ignored = Json::array();
     static const std::regex pattern("[A-Za-z][A-Za-z0-9_]{0,30}");
     for (auto c : map.at("channels")) {
@@ -138,6 +139,12 @@ Json validate(Source &s, const Json &map) try {
         c["time_source"] = c.value("time_source", defs.value("time_source", "header"));
         c["clock_id"] = c.value("clock_id", defs.value("clock_id", ""));
         valid(!c["clock_id"].get<string>().empty(), "missing clock_id");
+        if (t.orbvi) {
+            std::pair<string, string> basis{c.at("clock_id").get<string>(),
+                                            c.at("time_source").get<string>()};
+            auto entry = groupClocks.emplace(t.orbvi.get(), basis);
+            valid(entry.first->second == basis, "ORBVI 同组相机需使用相同的时钟域和时间来源");
+        }
         c["stream_key"] = t.key;
         for (auto row : {size_t(0), t.rows.size() / 2, t.rows.size() - 1}) {
             auto f = decode(s, t, row, c);

@@ -2,9 +2,15 @@
 
 本次从 M0 顺序推进到 M9。核心导入、映射、转换、校验和独立读回已运行。验收矩阵 30 项中 24 项通过，4 项受阻，2 项未完成全部验证。当前仅供本地试用。
 
-当前包为 SensorStudio-Windows-Smooth。请从新版 bin 目录启动 sensorstudio_gui.exe。Workflow 及更早的旧包保留在原目录。
+当前包为 SensorStudio-Windows-ORBVI。请从新版 bin 目录启动 sensorstudio_gui.exe。旧包保留在原目录。
 
-## 本次播放更新
+## ORBVI-4P 自定义 ROS 2 消息
+
+- 直接读取 SQLite3 录包中的 ImageGroup，每条消息展开四路 NV12。支持四格预览、Y 平面显示、组序号及曝光分析和保留原始平面的 .sbin 导出。详见 [使用指南](GUIDE.md)。
+- 随包提供 examples/orbvi.yaml、支持 NV12 的独立 SDK 和 sbin_orbvi.exe。读取原始四目可选同域 IMU。旧 SDK 需更新。
+- 按驱动 1f434fe 的两份原始 .msg 生成 ROS 2 CDR 测试数据。尚无硬件实录可核验。本次范围为离线 ImageGroup 导入与 SlamBin 读写，不含在线订阅及自定义组消息回写 ROS。
+
+## 上一版播放更新
 
 - 连续播放按相机分别复用当前画面。避免同一帧重复解码和重绘。IMU 曲线与当前图像或点云读取不同的 Bag 数据块时，额外保留最多 8 块、12 MiB。解码期间到期的刷新请求合并到最新位置。
 - 在 GTX 1050 Ti 上对真实 Bag 与同源 .sbin 各随机定位 100 次，再播放 20 秒。Bag 界面更新最大间隔由 200.51 ms 降至 81.70 ms，仍有两次超过 50 ms。平均每秒更新 62.13 次。.sbin 最大间隔为 49.25 ms。两次测试均无解码错误。数据来自[更新前](evidence/smooth-base.log)和[本次复测](evidence/smooth-gpu.log)，衡量控件收到数据的间隔，未测显示器实际呈现时间。Windows 文件缓存状态和其他负载可能造成波动。

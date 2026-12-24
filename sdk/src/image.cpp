@@ -1,4 +1,6 @@
 #include "internal.hpp"
+#include <slambin/orbvi.hpp>
+#include <algorithm>
 #include <csetjmp>
 #include <cstdio>
 #include <jpeglib.h>
@@ -179,6 +181,28 @@ Image decodeImage(Bytes b, const Json &a, Bytes *restored) {
         return jpegFrame(b.data(), b.size);
     if (codec == "png")
         return pngFrame(b);
+    if (codec == "nv12") {
+        auto planes = orbvi::planes(b, a);
+        const auto &y = planes.y;
+        Buf rgb(length(y.width, y.height, 3));
+        // BT.601 limited-range YCbCr, matching the driver's NV12 color preview.
+        auto clip = [](int value) { return Byte(std::clamp((value + 128) / 256, 0, 255)); };
+        for (unsigned row = 0; row < y.height; ++row) {
+            auto line = y.pixels.data() + size_t(row) * y.stride;
+            auto uv = planes.uv.data() + size_t(row / 2) * planes.strideUV;
+            auto dest = rgb.data() + size_t(row) * y.width * 3;
+            for (unsigned x = 0; x < y.width; x += 2) {
+                int u = int(uv[x]) - 128, v = int(uv[x + 1]) - 128;
+                for (unsigned dx = 0; dx < 2; ++dx) {
+                    int l = 298 * std::max(0, int(line[x + dx]) - 16);
+                    *dest++ = clip(l + 409 * v);
+                    *dest++ = clip(l - 100 * u - 208 * v);
+                    *dest++ = clip(l + 516 * u);
+                }
+            }
+        }
+        return makeImage(y.width, y.height, 3, std::move(rgb));
+    }
     check(codec == "raw", "unsupported image codec");
     auto w = number(a, "width"), h = number(a, "height"), step = number(a, "step");
     auto enc = a.at("encoding").get<std::string>();

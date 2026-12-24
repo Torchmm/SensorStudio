@@ -4,6 +4,8 @@
 
 [使用指南](docs/GUIDE.md) · [SDK](sdk/README.md) · [实测与限制](docs/RELEASE.md) · [验收矩阵](docs/ACCEPTANCE.csv) · [开发进度](docs/PROGRESS.md)
 
+支持 ORBVI-4P 的 ROS 2 `orbvi_usb_msgs/msg/ImageGroup`，可直接导入四路 NV12 与 IMU、按组分析和转为 .sbin。参见 [映射模板](examples/orbvi.yaml) 及 [独立 C++ 四目示例](sdk/examples/orbvi.cpp)。启用 STUDIO_ROS_EXPORT_TESTS 后运行 `ctest --preset windows -R orbvi --output-on-failure`。可设置 ORBVI_MSG_DIR 指向驱动的 orbvi_usb_msgs/msg 目录，使用上游定义生成 CDR 测试包。此测试不需要设备。
+
 本仓库只维护源码、构建配置和技术文档。测试样本可在全新检出目录生成，生成器会拒绝覆盖现有数据。
 
 ## Windows 源码构建

@@ -316,7 +316,7 @@ Json extractStream(Source &s, const Topic &t, const Path &out, const string &for
             ext = "pcd";
         if (format == "xyzi")
             ext = "bin";
-        valid(ext == "raw" || ext == "jpeg" || ext == "jxl" || ext == "png" || ext == "pcd" ||
+        valid(ext == "raw" || ext == "nv12" || ext == "jpeg" || ext == "jxl" || ext == "png" || ext == "pcd" ||
                   ext == "bin",
               "invalid codec");
         auto name =

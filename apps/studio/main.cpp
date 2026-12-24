@@ -1,4 +1,5 @@
 #include "codecs.hpp"
+#include <slambin/orbvi.hpp>
 #include "points.hpp"
 #include "analysis.hpp"
 #include "export.hpp"
@@ -30,14 +31,18 @@ struct Result {
     QByteArray identity;
     bool hit = false;
 };
-QImage thumbnail(Frame &f, bool full = false) {
+QImage thumbnail(Frame &f, bool full = false, bool luma = false) {
     auto &a = f.layout;
     QImage im;
-    if (a["codec"] == "jxl") {
-        auto x = decodeImage(borrow(f.data), a);
+    if (a["codec"] == "jxl" || a["codec"] == "nv12") {
+        auto x = luma && a["codec"] == "nv12"
+                     ? orbvi::planes(borrow(f.data), a).y
+                     : decodeImage(borrow(f.data), a);
         im = QImage(x.pixels.data(), x.width, x.height, x.stride,
                     x.encoding == "mono8" ? QImage::Format_Grayscale8 : QImage::Format_RGB888)
                  .copy();
+        if (luma && a["codec"] == "jxl")
+            im = im.convertToFormat(QImage::Format_Grayscale8);
     } else if (a["codec"] != "raw")
         im = QImage::fromData(f.data.data(), int(f.data.size()));
     else {
@@ -534,7 +539,7 @@ class Studio : public QWidget {
             QString label = q(t.reason);
             QColor color("#8896a5");
             if (t.reason.empty()) {
-                label = "可导入";
+                label = t.orbvi ? QString("四目 · %1").arg(t.camera) : "可导入";
                 color = QColor("#44e5bc");
                 if (t.kind == Kind::PointCloud2 && !c.contains("point_time")) {
                     label = "点时未确认";
@@ -605,7 +610,8 @@ class Studio : public QWidget {
             if (enabled)
                 check->setFlags(check->flags() | Qt::ItemIsUserCheckable);
             check->setCheckState(enabled && c.at("enabled") ? Qt::Checked : Qt::Unchecked);
-            auto name = cell(1, q(t.name));
+            auto name = cell(1, t.orbvi ? QString("Cam%1  %2").arg(t.camera).arg(q(t.groupTopic))
+                                         : q(t.name));
             name->setData(Qt::UserRole, i);
             name->setToolTip(q(t.name + "\n" + t.key + "\n" + t.sources.dump()));
             cell(2, q(t.original).section('/', -1))->setToolTip(q(t.original));
@@ -1598,7 +1604,7 @@ class Studio : public QWidget {
                 const auto &layout=r.info[0].at("layout");
                 for (auto field : {"ordinal","header_ns","record_ns","timebase","ax","ay","az","gx","gy","gz",
                                     "accel_unit","gyro_unit","codec","format","encoding","width","height","step",
-                                    "big_endian","point_num","point_time","frame_id","bytes"}) {
+                                    "big_endian","camera_id","stride_y","stride_uv","point_num","point_time","frame_id","bytes"}) {
                     bool nested=layout.contains(field);
                     if (!nested && !r.info[0].contains(field)) continue;
                     int n=samples->rowCount();
@@ -1624,7 +1630,7 @@ class Studio : public QWidget {
                 dlg.resize(790,500);
                 if (!dlg.exec()) return;
                 if (camera && lockLayout->isChecked()) {
-                    for (auto key : {"codec","encoding","width","height","step","big_endian"})
+                    for (auto key : {"codec","encoding","width","height","step","stride_y","stride_uv","big_endian"})
                         if (layout.contains(key)) {
                             for (auto &v:r.info)
                                 valid(v.at("layout").contains(key) && v.at("layout").at(key)==layout.at(key),
@@ -1924,9 +1930,9 @@ class Studio : public QWidget {
                                    .arg(double(u64(time->times.back()) - time->times.front()) / 1e9,
                                         0, 'f', 3);
                 auto next = new viewport::View(deck, s, time, io, draftName, summary,
-                                               [](Source &source, const Topic &t, u64 n) {
+                                               [](Source &source, const Topic &t, u64 n, bool luma) {
                                                    auto f = decode(source, t, n, Json::object());
-                                                   return thumbnail(f, true);
+                                                   return thumbnail(f, true, luma);
                                                });
                 if (view) {
                     deck->removeWidget(view);
@@ -2024,6 +2030,10 @@ class Studio : public QWidget {
                         diagnostics(true, false,
                                     qEnvironmentVariableIntValue("STUDIO_FULL_REPORT"));
                     });
+                    return;
+                }
+                if (viewOnly && qEnvironmentVariableIntValue("STUDIO_ORBVI_TEST")) {
+                    view->checkOrbvi(testDir);
                     return;
                 }
                 if (viewOnly && qEnvironmentVariableIntValue("STUDIO_SWITCH_TEST")) {
@@ -2650,6 +2660,19 @@ class Studio : public QWidget {
                         features->item(n, 1)->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
                     };
                     add("分析范围", j.at("range").is_null() ? Json("全段 · 精确") : j.at("range"));
+                    if (j.contains("orbvi")) {
+                        auto &g = j.at("orbvi");
+                        add("组序号缺口次数", g.at("sequence_gaps"));
+                        add("重复组序号", g.at("duplicates"));
+                        add("组序号回退", g.at("backwards"));
+                        add("会话切换", g.at("session_changes"));
+                        add("四目原始时差最大值 (ns)", g.at("max_raw_spread_ns"));
+                        add("四目同步时差最大值 (ns)", g.at("max_synchronized_spread_ns"));
+                        add("曝光无效帧", g.at("invalid_exposure"));
+                        add("时间映射无效帧", g.at("invalid_mapping"));
+                        add("绝对时间有效帧", g.at("absolute_time_valid"));
+                        add("同步状态分布", g.at("sync_states"));
+                    }
                     if (j.contains("axes"))
                         for (auto &v : j["axes"].items()) {
                             for (auto &entry :

@@ -1,0 +1,41 @@
+version: 1
+name: ORBVI-4P
+match: exact_topic_and_normalized_type
+default_enabled: false
+on_conflict: require_review
+defaults:
+  clock_id: source
+  time_source: header
+  on_missing_time: error
+  zero_policy: keep_and_flag
+channels:
+  - topic: /orbvi/image_group/frames/0
+    type: orbvi_usb_msgs/msg/ImageGroup
+    id: cam0
+    kind: image
+    enabled: true
+    codec: preserve
+  - topic: /orbvi/image_group/frames/1
+    type: orbvi_usb_msgs/msg/ImageGroup
+    id: cam1
+    kind: image
+    enabled: true
+    codec: preserve
+  - topic: /orbvi/image_group/frames/2
+    type: orbvi_usb_msgs/msg/ImageGroup
+    id: cam2
+    kind: image
+    enabled: true
+    codec: preserve
+  - topic: /orbvi/image_group/frames/3
+    type: orbvi_usb_msgs/msg/ImageGroup
+    id: cam3
+    kind: image
+    enabled: true
+    codec: preserve
+  - topic: /orbvi/imu0
+    type: sensor_msgs/msg/Imu
+    id: imu0
+    kind: imu
+    enabled: true
+    units: {acceleration: 'm/s^2', angular_velocity: rad/s}

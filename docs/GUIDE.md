@@ -2,7 +2,7 @@
 
 ## 开始
 
-Windows x64 工作台预览包 SensorStudio-Windows-Smooth.zip 解压到本地目录，双击 bin/sensorstudio_gui.exe。程序目录随附 VS 2022 x64 Release 运行库。Qt 插件目录和 DLL 要与程序一起移动。转换请写入新路径，原始资料只读。无需 ROS。原生 ROS 回写另装下文指定的 Python 环境。卸载时保留需要的输出，移除解压目录即可。
+Windows x64 工作台预览包 SensorStudio-Windows-ORBVI.zip 解压到本地目录，双击 bin/sensorstudio_gui.exe。程序目录随附 VS 2022 x64 Release 运行库。Qt 插件目录和 DLL 要与程序一起移动。转换请写入新路径，原始资料只读。无需 ROS。原生 ROS 回写另装下文指定的 Python 环境。卸载时保留需要的输出，移除解压目录即可。
 
 1. 拖入 fixtures/trial.bag，或打开 fixtures/trial_db3 目录。ROS 2 亦可选 metadata.yaml 或单卷 .db3。目录下有多卷时通过 metadata.yaml 确定顺序。
 2. “导入数据”打开五种入口。Bag 请选“ROS 1 / ROS 2 与多通道映射”。选好文件后，表格显示扫描到的真实话题，双击输出名修改 ID。选中行后点击“预览”查看源记录。“更多设置”可展开搜索、数量、状态、映射模板和逐帧预览。文本消息没有传感器适配。搜索后的全选、反选只改变可见行。加载 examples/mapping.yaml 验证布局、点时间字段和单位。试用模板只适合相应数据，不要直接套到其他设备。
@@ -10,6 +10,27 @@ Windows x64 工作台预览包 SensorStudio-Windows-Smooth.zip 解压到本地�
 4. 点击映射窗右下角“完成导入”。程序建立索引后进入“数据浏览”。带可用通道定义的 .sbin 直接进入浏览页。多通道浏览按各路所选时间取当前或更早的最近记录，逐路显示真实时间，无插值。点击时间或“区间裁剪”展开定位、主通道与选区工具。按 I 和 O 标记起止，点击“应用选区”后，分析、估算和导出才会使用该区间。浏览显隐与导出选择独立。快速拖动会丢弃过期预览结果。点云拖动旋转，滚轮缩放，绘制抽样仅影响显示。
 5. 原始数据分析按源序比较相邻时间。缺失时间切断间隔。典型周期取正间隔的下中位数，默认大于 1.5 倍周期视为可疑间隔，按最近整数周期数减一估算缺样。重复、回跳分别计数。估计缺样不能证明发生过删帧。双击事件返回对应记录。在桌面使用默认时基时，分析、试压和导出共用所有启用通道的最早时刻。单通道和整包分析按同一组启用通道的共同起点选取相对区间。切换时基会按新时基重算共同起点。导出时只勾部分通道不会改变该起点。请核对报告中的 origin_ns。
 6. 选择导出配置。原样保留有效载荷，无损归档尝试 JXL 和点云逐行字节重排加 Zstd。JPEG 可逆路径核对原压缩字节，其他受支持的无损图像核对像素，不能获益或无法编码时报告回退。D1、D2、D3 都是有损档，需显式确认。重开 .sbin 后裁剪直接复制已存字节。不要把有损版本作为原始采集分析的基准。
+
+## ORBVI-4P 四目与 IMU
+
+1. 选择 ROS 2 SQLite3 录包目录、metadata.yaml 或单卷 .db3。按 [ImageGroup 定义](https://github.com/Torchmm/orbvi-4p-driver/blob/1f434fe67023c4943c37e39476cee53cc62f774d/host/ros2_ws/src/orbvi_usb_msgs/msg/ImageGroup.msg) 识别 `orbvi_usb_msgs/msg/ImageGroup`。每条消息含四个 [ImageFrame](https://github.com/Torchmm/orbvi-4p-driver/blob/1f434fe67023c4943c37e39476cee53cc62f774d/host/ros2_ws/src/orbvi_usb_msgs/msg/ImageFrame.msg)。导入窗口中同一话题显示 Cam0 至 Cam3 四行，可分别预览、改名和勾选。
+2. 默认话题为 `/orbvi/image_group`。映射用的 `/frames/0` 至 `/frames/3` 是工作台添加的路径后缀，录包中只需一个组话题。话题改名后也能自动识别。标准话题搭配 `/orbvi/imu0` 可用 [映射模板](../examples/orbvi.yaml)。无 IMU 或话题改名时直接使用自动映射。同组各路使用相同的 Header 或记录时间与时钟域。
+3. 完成导入后默认四格显示。点“灰度”查看原始 NV12 的 Y 平面。切回彩色按 BT.601 有限范围显示。完整的相机分析包含组序号缺口、重复、回退、组内时间跨度和曝光有效性。曝光寄存器的有效标志不能证明精确曝光起点。
+4. 按原样或默认无损归档导出，保留 Y、UV 的独立步长、行填充、完整组时钟及曝光字段。可单独导出 .nv12 或 PNG。选择有损 JPEG XL 后只能读回有损图像，保留来源布局。四目算法请勾选四路并使用随包新版 SDK。仅选部分通道时可通过普通 Reader 读取。暂不支持将组消息回写为 ROS 包。
+
+在解压目录运行下列命令。将 `$bag` 指向录制目录，输出路径须尚不存在。
+
+```powershell
+$bag = '.\recording'
+.\bin\sensorstudio.exe preview $bag --topic /orbvi/image_group --ordinal 0
+.\bin\sensorstudio.exe preview $bag --topic /orbvi/image_group/frames/2 --ordinal 0
+.\bin\sensorstudio.exe analyze $bag --sensor cam0
+.\bin\sensorstudio.exe convert $bag --format sbin --output .\four.sbin
+.\bin\sensorstudio.exe verify .\four.sbin --full
+.\bin\sbin_orbvi.exe .\four.sbin cam0 cam1 cam2 cam3 imu0
+```
+
+仅有图像时省略最后的 imu0。若改过输出名，请按 camera_id 从 0 到 3 传入四个实际别名。消息字段、时钟来源和示例代码见 [SDK 文档](../sdk/README.md)。
 
 ## 本版操作变化
 

@@ -31,7 +31,7 @@ foreach ($plugin in 'platforms/qwindows','platforms/qoffscreen','imageformats/qj
     New-Item -ItemType Directory -Force (Split-Path "$dest/$plugin") | Out-Null
     Copy-Item -LiteralPath "$qt/plugins/$plugin.dll" -Destination "$dest/$plugin.dll"
 }
-foreach ($name in 'sbin_replay','sbin_ordered','sbin_input','sbin_fusion') {
+foreach ($name in 'sbin_replay','sbin_ordered','sbin_input','sbin_fusion','sbin_orbvi') {
     Copy-Item -LiteralPath "$Build/sdk/Release/$name.exe" -Destination $dest
 }
 

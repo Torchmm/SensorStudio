@@ -59,6 +59,8 @@ bool encodeCloud(Frame &f, int level) {
 }
 static void ok(JxlEncoderStatus st) { require(st == JXL_ENC_SUCCESS, "libjxl encoder"); }
 Encoded encodeImage(const Frame &f, int distance) {
+    require(distance || f.layout.value("encoding", "") != "nv12",
+            "NV12: retain original planes and padding for lossless storage");
     auto im = decodeImage(borrow(f.data), f.layout);
     const bool restore = !distance && f.layout.at("codec") == "jpeg";
     require(im.encoding == "rgb8" || im.encoding == "mono8" || im.encoding == "bgr8",

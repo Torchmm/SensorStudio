@@ -1,4 +1,6 @@
 #include "analysis.hpp"
+#include <charconv>
+#include <slambin/orbvi.hpp>
 #include "export.hpp"
 #include "points.hpp"
 #include "codecs.hpp"
@@ -75,6 +77,80 @@ struct PixelStats {
         dst.squares += double(squares);
     }
 };
+struct GroupStats {
+    std::optional<u64> sequence;
+    Json session;
+    u64 gaps = 0, repeats = 0, backwards = 0, sessions = 0, invalidExposure = 0;
+    u64 unmapped = 0, absolute = 0, maxRaw = 0, maxSync = 0;
+    std::map<unsigned, u64> syncStates;
+    static u64 number(const Json &v) {
+        const auto &s = v.get_ref<const string &>();
+        u64 result = 0;
+        auto end = s.data() + s.size();
+        auto parsed = std::from_chars(s.data(), end, result);
+        require(parsed.ec == std::errc() && parsed.ptr == end, "ORBVI uint64");
+        return result;
+    }
+    static u64 spread(const Json &values) {
+        require(values.is_array() && values.size() == 4, "ORBVI timestamps");
+        u64 lo = UINT64_MAX, hi = 0;
+        for (auto &v : values) {
+            u64 t = number(v);
+            lo = std::min(lo, t);
+            hi = std::max(hi, t);
+        }
+        return hi - lo;
+    }
+    void observe(const Json &layout, Json &frame, vector<string> &flags) {
+        auto &m = layout.at("orbvi");
+        auto id = layout.at("camera_id").get<unsigned>();
+        require(id < 4, "ORBVI camera id");
+        auto next = number(m.at("group_sequence"));
+        Json identity = Json::array({m.at("boot_id"), m.at("session_id")});
+        if (sequence) {
+            if (identity != session) {
+                ++sessions;
+                flags.push_back("orbvi_session_change");
+            } else if (next == *sequence) {
+                ++repeats;
+                flags.push_back("orbvi_duplicate_group");
+            } else if (next < *sequence) {
+                ++backwards;
+                flags.push_back("orbvi_group_backward");
+            } else if (next - *sequence > 1) {
+                ++gaps;
+                frame["sequence_gap"] = to_string(next - *sequence - 1);
+                flags.push_back("orbvi_group_gap");
+            }
+        }
+        session = std::move(identity);
+        sequence = next;
+        auto raw = spread(m.at("raw_timestamp_ns"));
+        auto sync = spread(m.at("synchronized_timestamp_ns"));
+        maxRaw = std::max(maxRaw, raw);
+        maxSync = std::max(maxSync, sync);
+        ++syncStates[m.at("sync_state").get<unsigned>()];
+        unmapped += !m.at("sensor_time_mapping_valid").get<bool>();
+        absolute += m.at("absolute_time_valid").get<bool>();
+        bool exposure = m.at("exposure_duration_valid").at(id).get<bool>();
+        invalidExposure += !exposure;
+        frame["group_sequence"] = m.at("group_sequence");
+        frame["raw_spread_ns"] = to_string(raw);
+        frame["synchronized_spread_ns"] = to_string(sync);
+        frame["sync_state"] = m.at("sync_state");
+        frame["exposure_us"] = exposure ? m.at("exposure_duration_us").at(id) : Json(nullptr);
+    }
+    Json report() const {
+        Json j = {{"sequence_gaps", gaps}, {"duplicates", repeats}, {"backwards", backwards},
+                  {"session_changes", sessions}, {"invalid_exposure", invalidExposure},
+                  {"invalid_mapping", unmapped}, {"absolute_time_valid", absolute},
+                  {"max_raw_spread_ns", to_string(maxRaw)}, {"max_synchronized_spread_ns", to_string(maxSync)}};
+        for (auto &entry : syncStates)
+            j["sync_states"][to_string(entry.first)] = entry.second;
+        return j;
+    }
+};
+
 struct Sensors {
     std::map<string, Moments> fields;
     u64 points = 0, bad = 0, zero = 0, nonfinite = 0, empty = 0, black = 0, white = 0;
@@ -434,6 +510,7 @@ Json analyzeChannel(Source &s, const Json &mapping, string sensor, string time, 
     std::optional<ns> prev;
     Moments jitter;
     Sensors data;
+    GroupStats groups;
     u64 count = 0, bytes = 0, missing = 0;
     std::optional<ns> first, last, minimum, maximum;
     std::map<ns, std::pair<u64, u64>> seconds;
@@ -470,6 +547,7 @@ Json analyzeChannel(Source &s, const Json &mapping, string sensor, string time, 
                 data.prevData.clear();
                 data.runs.fill(0);
                 data.priorPoints = 0;
+                groups.sequence.reset();
                 continue;
             }
         }
@@ -522,6 +600,8 @@ Json analyzeChannel(Source &s, const Json &mapping, string sensor, string time, 
             data.cloud(f, ord);
         if (topic.kind != Kind::Imu) {
             auto &frame = data.frames.back();
+            if (topic.type == orbvi::messageType)
+                groups.observe(orbvi::sourceLayout(f.layout), frame, data.flags);
             frame["row"] = row;
             frame["time_ns"] = now ? to_string(*now) : "";
             frame["previous_ns"] = prior ? to_string(*prior) : "";
@@ -723,6 +803,8 @@ Json analyzeChannel(Source &s, const Json &mapping, string sensor, string time, 
             sample.erase("bytes");
     } else
         data.report(j, topic.kind);
+    if (groups.sequence)
+        j["orbvi"] = groups.report();
     return j;
 }
 Json analyzeSet(Source &s, const Json &m, string time, double factor, Json range, bool variable,

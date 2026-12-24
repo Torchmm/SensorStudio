@@ -204,6 +204,7 @@ Json nativeStream(Source &s, const Json &map, const vector<string> &ids, const J
     for (auto &c : plan)
         if (wanted.erase(c.at("id").get<string>())) {
             auto &t = s.find(c.at("topic"), c.at("type"), c.at("stream_key"));
+            valid(!t.orbvi, "ORBVI grouped input: use .sbin, native ROS rewrite is not supported");
             valid((t.encoding == "ros1" || t.encoding == "cdr") && names.insert(t.name).second,
                   "needs unique ROS inputs");
             clocks.insert(c.at("clock_id"));
