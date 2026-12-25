@@ -1,10 +1,20 @@
-param(
+﻿param(
     [string]$Build = "build/windows",
     [string]$Deps = "build/deps",
     [string]$Vcpkg = "$env:VCPKG_ROOT/installed/x64-windows"
 )
 $ErrorActionPreference = "Stop"
 $dest = "$Build/Release"
+
+if (Test-Path -LiteralPath $dest -PathType Leaf) {
+    throw "输出目录被同名文件占用：$dest"
+}
+
+New-Item -ItemType Directory -Path $dest -Force | Out-Null
+foreach ($dir in @("platforms", "imageformats", "styles")) {
+    New-Item -ItemType Directory -Path (Join-Path $dest $dir) -Force | Out-Null
+}
+
 $qt = "$Deps/6.8.1/msvc2022_64"
 # App-local release runtime from the existing Visual Studio redistributables.
 $finder = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -28,7 +38,6 @@ foreach ($name in 'Core','Gui','Widgets','Concurrent','OpenGL','OpenGLWidgets') 
     Copy-Item -LiteralPath "$qt/bin/Qt6$name.dll" -Destination $dest
 }
 foreach ($plugin in 'platforms/qwindows','platforms/qoffscreen','imageformats/qjpeg') {
-    New-Item -ItemType Directory -Force (Split-Path "$dest/$plugin") | Out-Null
     Copy-Item -LiteralPath "$qt/plugins/$plugin.dll" -Destination "$dest/$plugin.dll"
 }
 foreach ($name in 'sbin_replay','sbin_ordered','sbin_input','sbin_fusion','sbin_orbvi') {

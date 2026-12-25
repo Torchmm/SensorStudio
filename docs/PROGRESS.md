@@ -405,3 +405,9 @@ Windows 本地预览包 SensorStudio-Windows-Smooth 已核对主程序与 Releas
 - Writer 暂存一次图像编码，整路不能获益或不支持时只重读受影响的通道。复用大帧 CRC 计算通道及时间块校验，最终文件仍独立完整校验。Windows 暂存文件使用短期缓存和关闭删除标记。SlamBin 1.2 协议及既有读取接口不变。
 - 现场 1.14 GB ROS 1 录包，无应用缓存且系统文件缓存已预热，四轮导入中位数 1.178 s 降至 0.503 s。全量无损归档 102.82 s 降至 34.94 s。整包和前 20 秒、原样和无损共四组输出 SHA-256 均与旧版一致。详见 [环境、计时口径和结果](PERFORMANCE.md)。
 - [Windows 回归](evidence/io-regression.log) 37/37、[独立 SDK](evidence/io-sdk.log) 13/13、[Windows 预览包 SensorStudio-Windows-FastIO](evidence/io-package.log) 31 条命令、6/6 消费端、隔离启动及 61,680 条完整读回通过。测试覆盖时间索引失配、压缩中取消、试压回退、两种字节序、极值和截断。Ubuntu 与 ARM64 本轮未实测。
+
+### Windows 部署目录初始化
+
+- `tools/stage-win.ps1` 在复制 DLL 前创建 `Release` 和 `platforms`、`imageformats`、`styles`。遇到同名文件立即停止并报告路径。脚本使用带 BOM 的 UTF-8，兼容 Windows PowerShell 5.1 的中文报错。
+- Windows PowerShell 5.1 和 PowerShell 7.6 分别在含中文、空格的路径上验证。首次部署各复制 36 个 DLL 和 5 个 SDK 程序，重复部署后所有文件哈希一致。用文件占用 `Release` 时，两版均按预期报错，原文件哈希不变。
+- 隔离 PATH 后，两份部署均读回 SlamBin 1.2 样本的 397 条 IMU、80 帧图像和 40 帧点云。样本检查、独立 SDK 13/13 和消费端 6/6 通过，见[回归记录](evidence/stage-win-readback.log)。S12 的干净主机验证仍待完成。
