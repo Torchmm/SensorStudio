@@ -5,11 +5,11 @@ const Byte *Cloud::point(u64 i) const {
     check(i < u64(width) * height, "point outside frame");
     return points.data() + i / width * row_step + i % width * point_step;
 }
-Cloud Record::cloud() const {
+Cloud Record::cloud() const { return decodeCloud(stored()); }
+Cloud Record::decodeCloud(const Bytes &storedBytes) const {
     countDecode();
     const auto k = channel().kind;
     check(k == Kind::PointCloud2 || k == Kind::Livox, "not a point cloud");
-    auto storedBytes = stored();
     auto a = layout();
     bool livox = k == Kind::Livox;
     auto w = number(a, livox ? "point_num" : "width");

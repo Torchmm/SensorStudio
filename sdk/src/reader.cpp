@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "workers.hpp"
 #include <algorithm>
 #include <atomic>
 #include <tuple>
@@ -441,10 +442,10 @@ void Record::countDecode() const {
 Stats Reader::stats() const {
     return {s_->imu.load(), s_->images.load(), s_->clouds.load(), s_->storedBytes.load()};
 }
-Imu Record::imu() const {
+Imu Record::imu() const { return decodeImu(stored()); }
+Imu Record::decodeImu(const Bytes &b) const {
     countDecode();
     check(channel().kind == Kind::Imu, "not IMU");
-    auto b = stored();
     auto p = b.data();
     check(timeAt(p) == t, "IMU timestamp");
     Imu v{t, {}, {}};
@@ -566,55 +567,90 @@ std::vector<Imu> Reader::readImuBlock(const std::string &id, u64 first, u64 n) c
 void Reader::verifyFull() const { verifyInterruptible(true, {}); }
 void Reader::verify() const { verifyInterruptible(false, {}); }
 void Reader::verifyInterruptible(bool full, const std::function<bool()> &stop) const {
+    verifyImpl(full, stop, {});
+}
+void Reader::verifyImpl(bool full, const std::function<bool()> &stop,
+                        const std::function<void(u64, u64)> &progress) const {
     auto poll = [&] {
         if (stop)
             check(!stop(), "cancelled");
     };
     poll();
-    verifySections(poll);
-    if (!full)
-        return;
-    // Walk the data in physical order even when a sensor's source clock jumps.
-    auto decode = [&](const Record &r) {
+    // Keep the CRC-checked view alive until its decoder finishes. No second file pass.
+    // Progress and cancellation callbacks run only on the calling thread.
+    constexpr u64 budget = 256ull << 20;
+    const auto workers = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
+    std::unique_ptr<detail::Workers<void>> pool;
+    struct Pending {
+        u64 bytes;
+        std::future<void> result;
+    };
+    std::deque<Pending> pending;
+    u64 reserved = 0, done = 0;
+    auto completed = [&] {
+        ++done;
+        if (progress && (!(done % 32) || done == s_->total))
+            progress(done, s_->total);
+    };
+    auto consume = [&] {
         poll();
-        const auto &c = r.channel();
-        try {
-            switch (c.kind) {
-            case Kind::Imu:
-                r.imu();
-                break;
+        pending.front().result.get();
+        reserved -= pending.front().bytes;
+        pending.pop_front();
+        completed();
+    };
+    auto verifyRecord = [&](const Record &r, const Bytes &bytes) {
+        if (!full)
+            return;
+        if (r.channel().kind == Kind::Imu) {
+            r.decodeImu(bytes);
+            completed();
+            return;
+        }
+        auto decode = [r, bytes] {
+            const auto &c = r.channel();
+            try {
+                switch (c.kind) {
 #if SBIN_HAS_IMAGES
-            case Kind::Image:
-            case Kind::Jxl:
-                r.image();
-                break;
+                case Kind::Image:
+                case Kind::Jxl:
+                    r.decodePixels(bytes);
+                    break;
 #endif
 #if SBIN_HAS_CLOUD
-            case Kind::Livox:
-            case Kind::PointCloud2:
-                r.cloud();
-                break;
+                case Kind::Livox:
+                case Kind::PointCloud2:
+                    r.decodeCloud(bytes);
+                    break;
 #endif
-            default:
-                check(false, "decoder disabled: " + c.id);
+                default:
+                    check(false, "decoder disabled: " + c.id);
+                }
+            } catch (const std::exception &e) {
+                throw std::runtime_error(c.id + " ordinal " + std::to_string(r.ordinal) +
+                                         " payload at " + std::to_string(r.pos_) + ": " + e.what());
             }
-        } catch (const std::exception &e) {
-            throw std::runtime_error(c.id + " ordinal " + std::to_string(r.ordinal) +
-                                     " payload at " + std::to_string(r.pos_) + ": " + e.what());
+        };
+        // Unknown dimensions and large frames get exclusive access. The actual
+        // decoder remains authoritative for format validation and error context.
+        u64 cost = budget + 1;
+        try {
+            cost = detail::estimate(r);
+        } catch (const std::exception &) {
+            // Invalid sizing metadata must still reach the checked decoder.
+        }
+        while (!pending.empty() && (pending.size() >= workers * 2 || cost > budget - reserved))
+            consume();
+        if (workers == 1 || cost > budget) {
+            decode();
+            completed();
+        } else {
+            if (!pool)
+                pool = std::make_unique<detail::Workers<void>>(workers);
+            pending.push_back({cost, pool->submit(std::move(decode))});
+            reserved += cost;
         }
     };
-    if (s_->chunked) {
-        for (u64 i = 0; i < s_->total; ++i) {
-            auto p = s_->file.data + s_->global + i * 24;
-            decode(load(u32(p + 8), le(p + 16)));
-        }
-    } else {
-        for (auto &c : channels())
-            for (u64 i = 0; i < c.count; i++)
-                decode(at(c.id, i));
-    }
-}
-void Reader::verifySections(const std::function<void()> &poll) const {
     auto h = s_->file.data;
     auto index = [&](u64 offset, u64 n, int only) {
         std::optional<Record> last;
@@ -649,6 +685,7 @@ void Reader::verifySections(const std::function<void()> &poll) const {
                 auto bytes = x.stored();
                 if (channels()[k].kind == Kind::Imu)
                     check(timeAt(bytes.data()) == x.t, "IMU timestamp");
+                verifyRecord(x, bytes);
             }
             if (x.len_)
                 payloadCrc = crc32_combine(payloadCrc, x.crc_, static_cast<z_off_t>(x.len_));
@@ -662,6 +699,8 @@ void Reader::verifySections(const std::function<void()> &poll) const {
     }
     verifyCrc(h + s_->global, 24 * s_->total, u32(h + s_->file.size - 8));
     index(s_->global, s_->total, -1);
+    if (progress && s_->chunked)
+        progress(0, s_->total);
     for (u64 i = 0; i < chunkCount(); ++i) {
         auto c = chunk(i);
         u64 offset = c.offset;
@@ -680,13 +719,20 @@ void Reader::verifySections(const std::function<void()> &poll) const {
             auto b = r.stored();
             if (r.channel().kind == Kind::Imu)
                 check(timeAt(b.data()) == r.t, "IMU timestamp");
-            if (b.size)
+            if (b.size >= 4096)
+                sum = crc32_combine(sum, r.crc_, static_cast<z_off_t>(b.size));
+            else if (b.size)
                 sum = crc32(sum, b.data(), unsigned(b.size));
+            verifyRecord(r, b);
             offset += b.size;
         }
         check(offset == c.offset + c.bytes && sum == c.crc,
               "chunk " + std::to_string(i) + " payload CRC or coverage");
     }
+    while (!pending.empty())
+        consume();
+    check(!full || done == s_->total, "incomplete semantic verification");
+    poll();
 }
 } // namespace slambin
 

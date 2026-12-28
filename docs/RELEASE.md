@@ -2,7 +2,11 @@
 
 本次从 M0 顺序推进到 M9。核心导入、映射、转换、校验和独立读回已运行。验收矩阵 30 项中 24 项通过，4 项受阻，2 项未完成全部验证。当前仅供本地试用。
 
-当前包为 SensorStudio-Windows-LivoxTime。请从新版 bin 目录启动 sensorstudio_gui.exe。旧包保留在原目录。
+当前包为 SensorStudio-Windows-ParallelExport。请从新版 bin 目录启动 sensorstudio_gui.exe。旧包保留在原目录。
+
+## 导出时并行校验
+
+默认启用。导出过程中分阶段显示写块、索引和解码进度。封存时并行解码图像和点云，复用已核验的字节。裁剪已有 SlamBin 时直接复制未改变的负载。保留逐帧校验、错误中止、取消与拒绝覆盖。格式仍为 SlamBin 1.2。Windows 同一段 5.5 秒真实双目、IMU 和 Livox 数据三次导出的中位耗时从 12.005 秒降至 4.322 秒。[测量范围与限制](PERFORMANCE.md)
 
 ## Livox 逐点时间基准
 

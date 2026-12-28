@@ -127,6 +127,7 @@ struct Stream {
     Json meta;
     fs::path spool;
     Spool payload;
+    std::optional<Reader> source;
     std::vector<Row> rows;
     unsigned payloadCRC = 0;
     u64 bytes = 0, cursor = 0, extra = 0;
@@ -178,11 +179,14 @@ struct Writer::Impl {
     }
     // Assign physical order without holding payloads in memory. A row's offset
     // initially addresses its spool and is replaced only after the copy.
-    void seal(const fs::path &path) {
+    void seal(const fs::path &path, const SealProgress &progress) {
+        if (progress)
+            progress(SealStage::Sort, 0, 0);
         u64 bytes = 0;
         for (unsigned i = 0; i < streams.size(); ++i) {
             auto &s = *streams[i];
-            s.payload.rewindForRead();
+            if (!s.source)
+                s.payload.rewindForRead();
             bytes += s.bytes;
             for (u64 j = 0; j < s.rows.size(); ++j) {
                 if (!(j % 4096))
@@ -260,6 +264,8 @@ struct Writer::Impl {
         u64 position = table + disk::chunkHeader + chunks.size() * disk::chunkEntry;
         out.f.seekp(position);
         Buf block(1 << 20);
+        if (progress)
+            progress(SealStage::Blocks, 0, refs.size());
         for (auto &chunk : chunks) {
             chunk.offset = position;
             for (u64 j = chunk.firstIndex; j < chunk.firstIndex + chunk.count; ++j) {
@@ -267,22 +273,33 @@ struct Writer::Impl {
                 auto ref = refs[j];
                 auto &s = *streams[ref.slot];
                 auto &r = s.rows[ref.row];
-                if (s.cursor != r.offset)
-                    s.payload.seek(r.offset);
-                s.cursor = r.offset + r.size;
-                r.offset = position;
-                for (u64 left = r.size; left;) {
-                    poll();
-                    auto n = std::min<u64>(left, block.size());
-                    s.payload.read(block.data(), size_t(n));
-                    out.write(block.data(), n);
-                    if (r.size < 4096)
-                        chunk.crc = crc(block.data(), n, chunk.crc);
-                    left -= n;
+                if (s.source) {
+                    // r.offset holds the original row until the destination offset is known.
+                    auto b = s.source->at(s.id, r.offset).stored();
+                    check(b.size == r.size, "linked record changed");
+                    out.write(b.data(), b.size);
+                    if (b.size && b.size < 4096)
+                        chunk.crc = crc(b.data(), b.size, chunk.crc);
+                } else {
+                    if (s.cursor != r.offset)
+                        s.payload.seek(r.offset);
+                    s.cursor = r.offset + r.size;
+                    for (u64 left = r.size; left;) {
+                        poll();
+                        auto n = std::min<u64>(left, block.size());
+                        s.payload.read(block.data(), size_t(n));
+                        out.write(block.data(), n);
+                        if (r.size < 4096)
+                            chunk.crc = crc(block.data(), n, chunk.crc);
+                        left -= n;
+                    }
                 }
+                r.offset = position;
                 if (r.size >= 4096)
                     chunk.crc = crc32_combine(chunk.crc, r.crc, static_cast<z_off_t>(r.size));
                 position += r.size;
+                if (progress && (!((j + 1) % 64) || j + 1 == refs.size()))
+                    progress(SealStage::Blocks, j + 1, refs.size());
             }
         }
         for (auto &s : streams) {
@@ -291,6 +308,8 @@ struct Writer::Impl {
             fs::remove(s->spool);
 #endif
         }
+        if (progress)
+            progress(SealStage::Index, 0, streams.size() + 1);
         out.f.seekp(table + disk::chunkHeader);
         unsigned tableCRC = 0;
         for (auto &chunk : chunks) {
@@ -350,6 +369,8 @@ struct Writer::Impl {
             put(d + 96, s.rows.size());
             std::sort(local.begin(), local.end(), less);
             put(d + 116, index(out, local), 4);
+            if (progress)
+                progress(SealStage::Index, i + 1, streams.size() + 1);
         }
         poll();
         put(h + 40, out.align());
@@ -365,6 +386,8 @@ struct Writer::Impl {
         out.write(h, 64);
         out.write(directory.data(), directory.size());
         out.close();
+        if (progress)
+            progress(SealStage::Index, streams.size() + 1, streams.size() + 1);
     }
 };
 Writer::Writer(const fs::path &p, std::function<bool()> stop, u64 reserveBytes,
@@ -394,13 +417,36 @@ unsigned Writer::add(std::string id, Kind kind, Json meta) try {
 }
 void Writer::append(unsigned i, Stamp stamp, const Byte *p, size_t n, const Json &layout,
                     bool shuffled) try {
+    appendRow(i, stamp, p, n, layout, shuffled, nullptr);
+} catch (...) {
+    cancel();
+    throw;
+}
+void Writer::linkStored(unsigned i, const Reader &source, u64 row, const Json &layout,
+                        std::optional<u64> timebase) try {
+    check(bool(state), "writer closed");
+    auto &s = *state->streams.at(i);
+    check(s.rows.empty() || (s.source && s.source->s_ == source.s_), "mixed source channel");
+    if (!s.source)
+        s.source = source;
+    auto r = source.at(s.id, row);
+    check(s.kind == r.channel().kind, "linked kind mismatch");
+    appendRow(i, {r.ordinal, r.t, r.header_ns, r.record_ns, timebase ? timebase : r.timebase},
+              nullptr, r.storedSize(), layout, (r.flags_ & 96) != 0, &r);
+} catch (...) {
+    cancel();
+    throw;
+}
+void Writer::appendRow(unsigned i, Stamp stamp, const Byte *p, size_t n, const Json &layout,
+                       bool shuffled, const Record *link) {
     check(bool(state), "writer closed");
     state->poll();
     auto &s = *state->streams.at(i);
-    check((p || !n) && n <= max_frame && layout.is_object(), "invalid payload or layout");
+    check(bool(s.source) == bool(link), "mixed source channel");
+    check((link || p || !n) && n <= max_frame && layout.is_object(), "invalid payload or layout");
     check((s.kind == Kind::Livox) == bool(stamp.timebase), "timebase");
     check(s.rows.empty() || stamp.ordinal > s.rows.back().stamp.ordinal, "non-increasing ordinal");
-    if (s.kind == Kind::Imu) {
+    if (!link && s.kind == Kind::Imu) {
         Byte t[8];
         put(t, stamp.t);
         check(n == 56 && !memcmp(t, p, 8), "invalid IMU");
@@ -420,24 +466,24 @@ void Writer::append(unsigned i, Stamp stamp, const Byte *p, size_t n, const Json
         check(s.extra <= 64ull << 20, "metadata limit");
         s.meta["overrides"][std::to_string(stamp.ordinal)] = std::move(delta);
     }
-    s.payload.write(p, n);
-    auto checksum = crc(p, n);
-    s.payloadCRC = n < 4096 ? crc(p, n, s.payloadCRC)
-                            : crc32_combine(s.payloadCRC, checksum, static_cast<z_off_t>(n));
+    if (!link)
+        s.payload.write(p, n);
+    auto checksum = link ? link->crc_ : crc(p, n);
+    if (n)
+        s.payloadCRC = !link && n < 4096
+                           ? crc(p, n, s.payloadCRC)
+                           : crc32_combine(s.payloadCRC, checksum, static_cast<z_off_t>(n));
     check(!shuffled || s.kind == Kind::PointCloud2 || s.kind == Kind::Livox,
           "invalid shuffle flag");
-    s.rows.push_back({stamp, n, checksum, shuffled ? 96u : 0u, s.bytes});
+    s.rows.push_back({stamp, n, checksum, shuffled ? 96u : 0u, link ? link->row : s.bytes});
     s.bytes += n;
-} catch (...) {
-    cancel();
-    throw;
 }
 void Writer::resolveImageTrial(unsigned slot, const std::string &fallback, int distance) try {
     check(bool(state), "writer closed");
     state->poll();
     auto &stream = state->streams.at(slot);
     auto &s = *stream;
-    check(s.kind == Kind::Jxl && distance >= 0 && distance <= 3 &&
+    check(!s.source && s.kind == Kind::Jxl && distance >= 0 && distance <= 3 &&
               !s.meta.contains("trial_bytes"), "invalid image trial");
     s.meta["trial_bytes"] = std::to_string(s.bytes);
     s.meta["fallback"] = fallback;
@@ -463,18 +509,27 @@ void Writer::appendStored(unsigned i, const Record &r) try {
     cancel();
     throw;
 }
-u64 Writer::finish() {
+u64 Writer::finish() { return finishWithProgress({}); }
+u64 Writer::finishWithProgress(const SealProgress &progress) {
     auto impl = std::move(state);
     check(impl && !impl->streams.empty(), "writer closed or empty");
     check(std::any_of(impl->streams.begin(), impl->streams.end(),
                       [](auto &s) { return !s->rows.empty(); }),
           "empty output");
     auto file = impl->dir / "sealed";
-    impl->seal(file);
+    impl->seal(file, progress);
+    impl->poll();
+    if (progress)
+        progress(SealStage::CheckIndex, 0, 0);
     {
         Reader verify(file);
-        verify.verifyInterruptible(true, impl->cancelled);
+        verify.verifyImpl(true, impl->cancelled, [&](u64 done, u64 total) {
+            if (progress)
+                progress(SealStage::Decode, done, total);
+        });
     }
+    if (progress)
+        progress(SealStage::Publish, 0, 0);
     // Publish without replacing any pre-existing file, even if a competing job won the race.
     impl->poll();
 #ifdef _WIN32

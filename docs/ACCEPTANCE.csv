@@ -21,7 +21,7 @@ S01,原样、无损、D2、裁剪、混合编码文件,打开、枚举、校验�
 S02,同一时刻两个 IMU，回跳，零、负数和极值，nearest 容差边界,时间顺序稳定，源序可逆，等距取早、再取最小 ordinal。无溢出，查不到就明确未命中,PASS,Windows x64 MSVC 19.44,docs/evidence/final.log,writer 测试覆盖重复、回跳、极值、容差和 nearest 1.2 同刻跨块、空流及单传感器查询见 v12-final.log。
 S03,同时两个游标随机读，调用者持有对象后销毁 Reader,结果与串行一致，异步视图有效，重复打开和取消无泄漏,PASS,Windows x64 MSVC 19.44,docs/evidence/final9.log,两独立游标并行随机读取各 2000 次，重复 32 次开关及 weak_ptr 释放断言。未用消毒器
 S04,上游选单流或子集，重复执行单线程和并行回放,未选通道解码计数为零，事件序列逐项相等。慢消费者有背压，seek 后无旧帧,PASS,Windows x64 MSVC 19.44,docs/evidence/final9.log,慢回调、双条在途、seek 后仅末帧，取消、回调异常、并行和单线程同序。纯 IMU 另见 field-fast.log
-S05,Writer 写入、取消、重复 finish、空间不足、坏帧和乱序任务,共享源序、CRC、时间和有效位约定。失败无伪完成品，原输入及已有目标内容不变,PASS,Windows x64 MSVC 19.44,docs/evidence/final.log,取消、重复 finish、坏帧、乱序、拒绝覆盖，使用剩余空间预算触发空间不足，未填满磁盘 1.2 时间块、空间预算及独立索引验证见 v12-final.log。
+S05,Writer 写入、取消、重复 finish、空间不足、坏帧和乱序任务,共享源序、CRC、时间和有效位约定。失败无伪完成品，原输入及已有目标内容不变,PASS,Windows x64 MSVC 19.44,docs/evidence/final.log,取消、重复 finish、坏帧、乱序、拒绝覆盖，使用剩余空间预算触发空间不足，未填满磁盘 1.2 时间块、空间预算及独立索引验证见 v12-final.log。并行解码、合法 CRC 坏帧、取消、引用源损坏和直接复制见 seal-sdk.log、seal-windows.log、seal-gui.log、seal-readback.log。
 S06,D2/D3 文件任意裁剪，重开后再次裁剪,所选 JXL 和点云存储负载逐条字节一致，原序号与可用属性保留，不引用被裁掉的覆盖记录,PASS,Windows x64 MSVC 19.44,docs/evidence/m3.log,D1-D3 二次裁剪逐字节比较、ordinal 与 overrides 子集 1.1 升 1.2 无重编码及 1.2 裁剪见 v12-installed.log。
 S07,源码与安装包两种 CMake 接入，完整、纯 IMU、LIO、VIO 四种构建,正确传播库依赖、宏和头文件，独立程序无需 Qt、ROS、Python。没有功能的模块明确返回不支持或提供编译期能力检查,PASS,Windows x64 MSVC 19.44,docs/evidence/matrix.log,四种 SDK、源码及安装消费者均通过。镜像依赖由 CMAKE_PREFIX_PATH 提供
 S08,OpenCV 非连续图像、Eigen 六轴、PCL 大端与 Livox 字段,无悬空引用、丢字段或重复单位换算。明确选择的简化输出须给损失清单,PASS,Windows x64 MSVC 19.44,docs/evidence/win-pcl-full.log,PCL 1.15.1、Eigen、非连续 OpenCV 通过。Livox 反射率需显式投影，保留原始字段和损失清单。

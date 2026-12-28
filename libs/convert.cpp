@@ -14,6 +14,22 @@ ns plus(ns a, ns b) {
     valid(b >= 0 ? a <= INT64_MAX - b : a >= INT64_MIN - b, "range overflow");
     return a + b;
 }
+u64 seal(Writer &writer, const Progress &progress) {
+    if (!progress)
+        return writer.finish();
+    return writer.finishWithProgress([&](SealStage stage, u64 done, u64 total) {
+        const char *label = "";
+        switch (stage) {
+        case SealStage::Sort: label = "按时间排序"; break;
+        case SealStage::Blocks: label = "写入时间块"; break;
+        case SealStage::Index: label = "生成传感器和全局索引"; break;
+        case SealStage::CheckIndex: label = "核验文件结构与索引"; break;
+        case SealStage::Decode: label = "校验 CRC 与逐帧解码"; break;
+        case SealStage::Publish: label = "提交已校验文件"; break;
+        }
+        progress(label, done, total);
+    });
+}
 struct Stream {
     const Topic *topic;
     Json cfg;
@@ -368,9 +384,7 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
         scan("保留原图");
     valid(std::any_of(streams.begin(), streams.end(), [](auto &st) { return st.written != 0; }),
           "empty selection");
-    if (progress)
-        progress("写入时间块、生成索引与校验", 0, 0);
-    auto total = writer.finish();
+    auto total = seal(writer, progress);
     Json report = {{"status", "complete"},
                    {"format", "slambin.v1.2"},
                    {"requested_format", job.at("format")},
@@ -480,7 +494,7 @@ Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Js
             unsigned slot = w.add(c.id, c.kind, std::move(meta));
             u64 before = kept, bytes = 0;
             std::optional<ns> first, last;
-            string stage = "裁剪 · " + c.id;
+            string stage = (rotateImu ? "转换 IMU · " : "选择记录 · ") + c.id;
             for (u64 i = 0; i < c.count; i++) {
                 checkpoint(stop);
                 if (progress)
@@ -501,11 +515,9 @@ Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Js
                     auto original = originalBase(r, layout);
                     timing.observe(r.ordinal, r.t, r.header_ns, original);
                     auto base = exportBase(basis, c.id, r.ordinal, r.header_ns, original, layout);
-                    auto b = r.stored();
-                    w.append(slot, {r.ordinal, r.t, r.header_ns, r.record_ns, base},
-                             b.data(), b.size, layout, r.codec() == "shuffle+zstd");
+                    w.linkStored(slot, db, i, layout, base);
                 } else
-                    w.appendStored(slot, r);
+                    w.linkStored(slot, db, i, r.layout());
                 ++kept;
                 bytes += r.storedSize();
                 first = std::min(first.value_or(r.t), r.t);
@@ -524,9 +536,7 @@ Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Js
                 markFluAxes(channels.back());
         }
     valid(wanted.empty() && kept, "unknown channels or empty range");
-    if (progress)
-        progress("写入时间块、生成索引与校验", 0, 0);
-    auto count = w.finish();
+    auto count = seal(w, progress);
     return {{"status", "complete"},
             {"written", to_string(count)},
             {"mode", frdToFlu.empty() ? "copy_stored" : "copy_stored_with_imu_rotation"},

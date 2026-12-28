@@ -2,10 +2,7 @@
 #include "internal.hpp"
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
-#include <future>
-#include <deque>
-#include <thread>
+#include "workers.hpp"
 namespace slambin {
 namespace {
 Payload decode(const Record &r) {
@@ -26,78 +23,6 @@ Payload decode(const Record &r) {
         throw std::runtime_error("decoder disabled: " + r.channel().id);
     }
 }
-// Reserve stored + temporary + decoded data. Library scratch and consumer copies are external.
-u64 estimate(const Record &r) {
-    auto k = r.channel().kind;
-    if (k == Kind::Imu)
-        return 112;
-    auto a = r.layout();
-    u64 bytes = max_frame / 2;
-    if (k == Kind::PointCloud2)
-        bytes = product(number(a, "row_step"), number(a, "height"));
-    else if (k == Kind::Livox)
-        bytes = product(number(a, "point_num"), 19);
-    else if (a.contains("height") && a.contains("width")) {
-        auto h = number(a, "height");
-        bytes = product(h, std::max<u64>(a.value("step", 0u), u64(number(a, "width")) * 8),
-                        UINT64_MAX / 4);
-    }
-    return r.storedSize() + 2 * bytes;
-}
-using Task = std::packaged_task<Payload()>;
-class Workers {
-    std::mutex mutex;
-    std::condition_variable ready;
-    std::deque<Task> jobs;
-    bool stop = false;
-    std::vector<std::thread> threads;
-    void loop() {
-        for (;;) {
-            Task task;
-            {
-                std::unique_lock<std::mutex> lock(mutex);
-                ready.wait(lock, [&] { return stop || !jobs.empty(); });
-                if (jobs.empty())
-                    return;
-                task = std::move(jobs.front());
-                jobs.pop_front();
-            }
-            task();
-        }
-    }
-    void finish() {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            stop = true;
-        }
-        ready.notify_all();
-        for (auto &t : threads)
-            t.join();
-    }
-
-  public:
-    explicit Workers(int count) {
-        try {
-            for (int i = 0; i < count; i++)
-                threads.emplace_back([this] { loop(); });
-        } catch (...) {
-            finish();
-            throw;
-        }
-    }
-    ~Workers() { finish(); }
-    std::future<Payload> submit(Record r) {
-        Task task([r] { return decode(r); });
-        auto f = task.get_future();
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            jobs.push_back(std::move(task));
-        }
-        ready.notify_one();
-        return f;
-    }
-};
-
 } // namespace
 Playback::Playback(double rate) : speed(rate) {
     check(std::isfinite(rate) && rate > 0, "invalid playback speed");
@@ -169,7 +94,7 @@ Report replay(Cursor cursor, Options options, const Receiver &receive) {
           "invalid replay options");
     auto start = std::chrono::steady_clock::now();
     Report report;
-    std::unique_ptr<Workers> pool;
+    std::unique_ptr<detail::Workers<Payload>> pool;
     struct Entry {
         Record record;
         u64 bytes;
@@ -200,7 +125,7 @@ Report replay(Cursor cursor, Options options, const Receiver &receive) {
         auto r = cursor.next();
         if (!r)
             break;
-        auto bytes = estimate(*r);
+        auto bytes = detail::estimate(*r);
         check(bytes <= options.budget, "frame exceeds replay budget: " + r->channel().id);
         while (!report.cancelled && used > options.budget - bytes)
             consume();
@@ -209,8 +134,8 @@ Report replay(Cursor cursor, Options options, const Receiver &receive) {
         std::future<Payload> future;
         if (options.workers > 1 && r->channel().kind != Kind::Imu) {
             if (!pool)
-                pool = std::make_unique<Workers>(options.workers);
-            future = pool->submit(*r);
+                pool = std::make_unique<detail::Workers<Payload>>(options.workers);
+            future = pool->submit([record = *r] { return decode(record); });
         }
         queue.push_back({*r, bytes, std::move(future)});
         used += bytes;

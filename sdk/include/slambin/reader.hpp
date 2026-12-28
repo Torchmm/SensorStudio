@@ -52,12 +52,20 @@ struct Cloud {
 struct State;
 class Record {
     friend class Reader;
+    friend class Writer;
     std::shared_ptr<const State> state_;
     unsigned slot_ = 0;
     u64 pos_ = 0, len_ = 0;
     unsigned crc_ = 0, flags_ = 0;
     Record() = default;
     void countDecode() const;
+    Imu decodeImu(const Bytes &) const;
+#if SBIN_HAS_IMAGES
+    Image decodePixels(const Bytes &) const;
+#endif
+#if SBIN_HAS_CLOUD
+    Cloud decodeCloud(const Bytes &) const;
+#endif
 
   public:
     u64 row = 0, ordinal = 0;
@@ -105,10 +113,12 @@ struct Capabilities {
 class Cursor;
 class Reader {
     friend class Cursor;
+    friend class Writer;
     std::shared_ptr<const State> s_;
     unsigned slot(const std::string &) const;
     Record load(unsigned, u64) const;
-    void verifySections(const std::function<void()> &) const;
+    void verifyImpl(bool full, const std::function<bool()> &stop,
+                    const std::function<void(u64, u64)> &progress) const;
 
   public:
     explicit Reader(const std::filesystem::path &);

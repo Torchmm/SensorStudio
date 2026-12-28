@@ -418,3 +418,10 @@ Windows 本地预览包 SensorStudio-Windows-Smooth 已核对主程序与 Releas
 - 导出界面后台抽查首、中、末帧。写入时逐帧统计原始 timebase 与 Header、所选基准与帧时间的偏差，阈值为严格大于 1 秒。缺失、负数或不安全的 Header 不能用于逐点基准。混合基准的同名通道合并时会拒绝。见[时间用例](evidence/livox-time.log)。
 - [现场数据](evidence/livox-field.log)分别从 ROS 1 录包和已有 1.2 文件导出前 3 秒。30 帧原始基准均比 Header 晚约 37 秒。改用 Header 后基准超差 0 帧。两个入口导出的点云存储字节、帧时间、原序号和原始 timebase 一致。
 - Windows x64 Release [完整测试](evidence/livox-windows.log) 38/38、[独立 SDK](evidence/livox-sdk.log) 13/13、[包外消费者](evidence/livox-consumer.log) 6/6 通过。使用正常 Windows 临时目录，令 `QT_FORCE_STDERR_LOGGING=1` 供 Qt 日志断言读取。另测 [125% 和 150% 缩放](evidence/livox-scale.log)与[便携包依赖](evidence/livox-dlls.log)。此版本未新增 Ubuntu 实测。
+
+### Windows 实测 · 导出封存并行校验
+
+- Writer 封存分为排序、写时间块、生成索引、核验结构和索引、CRC 与逐帧解码、提交。导出状态栏显示当前阶段和可计数的进度。完整核验后才发布，取消和失败都清理未发布文件。
+- 已有 SlamBin 的原样负载按时间顺序直接复制，复制时检查源 CRC。Livox 时间基准变更仍保留点云字节，IMU 轴向转换继续写入转换后的数值。封存核验对同一记录只取一次存储字节，按预算并行解码图像和点云。补充 CRC 正确但图像内容损坏、取消、源记录损坏、单次读取与进度回调测试。
+- Windows x64 Release [应用回归](evidence/seal-windows.log) 38/38、[独立 SDK](evidence/seal-sdk.log) 13/13、[关闭图像、点云与 Replay](evidence/seal-min.log) 2/2、[包外消费者](evidence/seal-consumer.log) 6/6 通过。另测 [125% 和 150%](evidence/seal-scale.log)、[便携包依赖](evidence/seal-dlls.log)及[实际读回](evidence/seal-readback.log)。未新增 Ubuntu 验证。
+- [交替实测](PERFORMANCE.md)同一份 5.5 秒双目、IMU 和 Livox 选区导出中位数从 12.005 秒降至 4.322 秒。全通道和两个子集的文件 SHA-256 分别相同。[桌面 60 秒选区](evidence/seal-gui.log)逐条核对 13,784 条记录和 ROS Header 逐点时间基准。未计时整份长录制。

@@ -150,13 +150,14 @@ Image jxlFrame(Bytes b, const Json &a, Bytes *restored, bool bytesOnly = false) 
     }
 }
 } // namespace
-Image Record::image() const {
+Image Record::image() const { return decodePixels(stored()); }
+Image Record::decodePixels(const Bytes &bytes) const {
     countDecode();
     auto k = channel().kind;
     check(k == Kind::Image || k == Kind::Jxl, "not image");
     auto a = layout();
     check((a.at("codec") == "jxl") == (k == Kind::Jxl), "image kind mismatch");
-    return decodeImage(stored(), a);
+    return decodeImage(bytes, a);
 }
 Bytes Record::restoredJPEG() const {
     auto a = layout();

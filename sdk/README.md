@@ -32,7 +32,13 @@ if (auto r = all.next()) {
 
 `format()` 返回 slambin.v1.1 或 slambin.v1.2。1.1 的 chunkCount 为 0 且 chunkLimits 为空。lowerBoundChunk 返回首个末时间不早于目标的块号，无命中时返回 chunkCount。若目标落在时间空洞，返回下一个块。单帧位置用 Record::storedOffset 和 storedSize。读取内容仍用 stored 校验 CRC。
 
-Writer 第四个参数可传 `slambin::ChunkLimits{500000000, 32ull << 20}` 设置 500 ms 和 32 MiB。默认 1 秒和 64 MiB。单帧超过字节目标时独占一块。先按每路源序 append，finish 排序、流式复制临时文件、生成索引并验证。finish 后 Writer::chunkCount 返回发布的块数。封存期间临时负载与最终文件会同时占用磁盘。
+Writer 第四个参数可传 `slambin::ChunkLimits{500000000, 32ull << 20}` 设置 500 ms 和 32 MiB。默认 1 秒和 64 MiB。单帧超过字节目标时独占一块。按每路源序 append 时，finish 排序、流式复制暂存负载、生成索引并验证。finish 后 Writer::chunkCount 返回发布的块数。封存期间暂存负载与最终文件会同时占用磁盘。
+
+裁剪已有文件时，`Writer::linkStored(slot, reader, row, layout, timebase)` 按目标通道 ID 引用同类型的源记录，row 是源行号。通常传入 `reader.at(id, row).layout()`，可省略 timebase 以沿用源值。Writer 持有共享 Reader，直到封存时按时间顺序检查源记录 CRC 并直接复制字节。请保持源文件只读且内容不变。同一槽位只能引用同一个 Reader 的记录，不能混用 append、appendStored 或图像试压回退。需要立即复制或改名时仍可用 appendStored。
+
+`finishWithProgress(callback)` 与 `finish()` 做相同的完整性检查。回调在调用线程上收到 `(SealStage, done, total)`，total 为 0 表示该阶段没有计数。Blocks 和 Decode 以记录计，Index 以通道索引和全局索引计。抛出异常或收到取消请求会终止发布。
+
+`Reader::verifyFull()` 和封存复核共用已通过 CRC 的数据进行解码，每条记录只计一次 storedBytes。IMU 在当前线程检查，图像和点云按硬件并发数的一半调度，最少 1 路，最多 8 路。待处理任务最多为并发数的两倍，存储、临时及解码数据的合计估算预算为 256 MiB。尺寸未知或超预算的帧单独解码。该预算不包括文件映射、解码库内部工作区和用户持有的数据。
 
 
 ## ORBVI-4P 四目读取

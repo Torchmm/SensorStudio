@@ -1,6 +1,7 @@
 #include <slambin/writer.hpp>
 #include <iostream>
 #include <fstream>
+#include <thread>
 using namespace slambin;
 namespace fs = std::filesystem;
 void check(bool v) {
@@ -67,7 +68,10 @@ int main() try {
         int calls = 0;
         rejects([&] { r.verifyInterruptible(true, [&] { return ++calls == 2; }); });
         check(calls == 2);
+        const auto before = r.stats();
         r.verifyFull();
+        check(r.stats().storedBytes - before.storedBytes == 5 * 56);
+        check(r.stats().imu - before.imu == 5);
         check(r.format() == "slambin.v1.2" && r.chunkCount() == 3);
         check(r.chunk(1).firstTime == -10 && r.chunk(1).lastTime == 0 && r.chunk(1).count == 3);
         check(r.lowerBoundChunk(INT64_MIN) == 0 && r.lowerBoundChunk(-1) == 1 &&
@@ -140,6 +144,97 @@ int main() try {
     }
     fs::remove(out);
 #if SBIN_HAS_IMAGES
+    // Full validation must read each frame once, surface errors from workers,
+    // and never publish a cancelled, corrupt or partially verified file.
+    {
+        const fs::path sliced = "writer-slice-test.sbin";
+        Json layout{{"codec","raw"},{"encoding","mono8"},{"width",64},{"height",64},{"step",64}};
+        std::array<Byte, 4096> pixels{};
+        auto write = [&](Writer &w, bool corrupt) {
+            w.add("cam", Kind::Image, m);
+            for (u64 i = 0; i < 96; ++i) {
+                pixels[0] = Byte(i);
+                // A malformed middle frame has valid storage and chunk CRCs.
+                w.append(0, {i, ns(95 - i)}, pixels.data(), pixels.size() - (corrupt && i == 47),
+                         layout);
+            }
+        };
+        {
+            Writer bad(out);
+            write(bad, true);
+            bool caught = false;
+            try {
+                bad.finish();
+            } catch (const std::exception &e) {
+                caught = std::string(e.what()).find("cam ordinal 47") != std::string::npos;
+            }
+            check(caught && !fs::exists(out));
+        }
+        {
+            bool cancel = false;
+            Writer interrupted(out, [&] { return cancel; });
+            write(interrupted, false);
+            rejects([&] {
+                interrupted.finishWithProgress([&](SealStage phase, u64 done, u64 total) {
+                    if (phase == SealStage::Decode && done && done < total)
+                        cancel = true;
+                });
+            });
+            check(cancel && !fs::exists(out));
+        }
+        {
+            Writer w(out);
+            write(w, false);
+            check(w.finish() == 96);
+        }
+        u64 offset = 0;
+        {
+            Reader src(out);
+            offset = src.at("cam", 60).storedOffset();
+            Writer w(sliced);
+            w.add("cam", Kind::Image, m);
+            for (u64 i = 0; i < 96; ++i)
+                w.linkStored(0, src, i, layout);
+            check(!src.stats().storedBytes);
+            const auto caller = std::this_thread::get_id();
+            std::vector<SealStage> stages;
+            u64 last = 0;
+            check(w.finishWithProgress([&](SealStage phase, u64 done, u64 total) {
+                check(std::this_thread::get_id() == caller && done <= total);
+                if (stages.empty() || stages.back() != phase) {
+                    stages.push_back(phase);
+                    check(!done);
+                    last = 0;
+                }
+                check(done >= last);
+                last = done;
+                if (phase == SealStage::Publish)
+                    check(!fs::exists(sliced));
+            }) == 96);
+            check(stages == std::vector<SealStage>{SealStage::Sort, SealStage::Blocks,
+                   SealStage::Index, SealStage::CheckIndex, SealStage::Decode, SealStage::Publish});
+            check(src.stats().storedBytes == pixels.size() * 96);
+            Reader db(sliced);
+            db.verifyFull();
+            check(db.stats().images == 96 && db.stats().storedBytes == pixels.size() * 96);
+            for (u64 i = 0; i < 96; ++i)
+                check(db.at("cam", i).image().pixels.data()[0] == i);
+        }
+        fs::remove(sliced);
+        {
+            std::fstream damaged(out, std::ios::in | std::ios::out | std::ios::binary);
+            damaged.seekp(offset);
+            damaged.put(char(0));
+            damaged.close();
+            Reader src(out);
+            Writer w(sliced);
+            w.add("cam", Kind::Image, m);
+            w.linkStored(0, src, 60, layout);
+            rejects([&] { w.finish(); });
+            check(!fs::exists(sliced));
+        }
+    }
+    fs::remove(out);
     // Discard a staged JXL trial without disturbing another sensor or
     // carrying over its ordinals, partial bytes, layout or metadata overrides.
     {

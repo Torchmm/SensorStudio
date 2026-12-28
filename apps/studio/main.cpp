@@ -1380,7 +1380,11 @@ class Studio : public QWidget {
                     for (const auto &id : frdToFlu)
                         summary += "\n" + q(id) + "  前右下 → 前左上（加速度、角速度 Y/Z 取反）";
                     summary += timeSummary;
-                    summary += "\n含时间块表，不含元数据、文件头尾、目录和对齐。封存时另需负载暂存空间。";
+                    summary += "\n含时间块表，不含元数据、文件头尾、目录和对齐。";
+                    if (!s->sbin)
+                        summary += "封存时另需负载暂存空间。";
+                    else if (!frdToFlu.empty())
+                        summary += "另需转换后的 IMU 暂存空间。";
                     message->setText(r.hit ? "容量估算已复用" : "容量估算已完成");
 #ifdef STUDIO_UI_TEST
                     if (viewOnly && qEnvironmentVariableIsSet("STUDIO_LIVOX_TIME")) {
