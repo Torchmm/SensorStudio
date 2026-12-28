@@ -62,7 +62,7 @@ slambin::orbvi::scan(db, [](const slambin::orbvi::Group &g) {
 
 ## 传感器与算法输入
 
-[字段访问](include/slambin/fields.hpp) 提供 CloudFields，构造时保留 Cloud.points 的所有权。get 按字段及元素读取未对齐或大端数据，absoluteTime 返回可选纳秒值和不可用原因。Livox 使用 timebase 加 offset_time。toPcl 保留原始 PCLPointCloud2 字段和填充，projectXYZI 返回类型化点云及损失清单。将 reflectivity 用作第四列需要显式传名。
+[字段访问](include/slambin/fields.hpp) 提供 CloudFields，构造时保留 Cloud.points 的所有权。get 按字段及元素读取未对齐或大端数据，absoluteTime 返回可选纳秒值和不可用原因。Livox 使用 `record.timebase + offset_time`。SensorStudio 在显式选择 ROS Header 后将有效 timebase 写成该帧的 header_ns，并在通道元数据中标记 `livox_point_time_base = "header"`。此时通过 `record.layout().at("livox_original_timebase_ns")` 取得设备原始值的十进制字符串。toPcl 保留原始 PCLPointCloud2 字段和填充，projectXYZI 返回类型化点云及损失清单。将 reflectivity 用作第四列需要显式传名。
 
 [融合输入接口](include/slambin/estimators.hpp) 与 [独立示例](examples/fusion.cpp) 按 Roles 配置 IMU、相机 ID 和 LiDAR。deliver 在回放前校验通道类型、时钟和相机 ID，按模板参数选择需要的通道。VinsFusion 调用 inputIMU、inputImage，FastLio 调用 inputIMU、inputScan，PaLvio 调用三者。摄像头分别交付，立体配对、初始化、标定和队列由接收器管理。回调返回 false 可停止。异步消费应保存带 owner 的图像或点云。
 

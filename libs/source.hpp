@@ -89,12 +89,16 @@ Json yaml(const Path &);
 Json validate(Source &, const Json &);
 Json suggestion(Source &);
 using Progress = std::function<void(const string &, u64, u64)>;
+enum class LivoxBasis { Original, Header };
+using LivoxBases = std::map<string, LivoxBasis>;
 Json convert(Source &, Json, Path, const Json &, const Json &, Progress = {},
-             const std::set<string> &frdToFlu = {}, const AnalysisIndex *index = nullptr);
+             const std::set<string> &frdToFlu = {}, const AnalysisIndex *index = nullptr,
+             const LivoxBases &livox = {});
 Json profile(const string &, int distance = 0, bool allow = false, int level = 3);
 ChunkLimits chunkLimits(const Json &);
 Json clip(const Reader &, const Path &, const vector<string> &, const Json &, Cancel = {},
-          Progress = {}, ChunkLimits = {}, const std::set<string> &frdToFlu = {});
+          Progress = {}, ChunkLimits = {}, const std::set<string> &frdToFlu = {},
+          const LivoxBases &livox = {});
 using PreviewSink =
     std::function<void(int, const Byte *, size_t, const Byte *, size_t, const Byte *, size_t)>;
 Json compare(const Frame &, const vector<int> &, Cancel = {}, const PreviewSink & = {});

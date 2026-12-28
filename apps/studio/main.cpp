@@ -12,11 +12,38 @@
 #include "charts.hpp"
 #include "imu_mapping.hpp"
 #include "imu_axes.hpp"
+#include "livox_time.hpp"
 using namespace studio;
 namespace {
 QString q(const string &v) { return QString::fromUtf8(v.data(), qsizetype(v.size())); }
 Path pathOf(const QString &s) { return fs::u8path(s.toUtf8().toStdString()); }
 QString pretty(const Json &j) { return q(j.dump(2)); }
+QString livoxLabel(LivoxBasis basis) {
+    return basis == LivoxBasis::Header ? "ROS Header" : "原始 timebase";
+}
+QString livoxHint(const Json &preview, LivoxBasis basis, bool &warning) {
+    warning = true;
+    if (preview.contains("error"))
+        return "抽查未完成 · " + q(preview.at("error"));
+    const auto &check = preview.at("check");
+    if (check.at("invalid_header") != 0)
+        return "抽查发现无效 Header · 这些帧不能使用 ROS Header";
+    auto delta = q(check.at("peak_timebase_minus_header_ns")).toDouble() / 1e9;
+    auto hint = QString("抽查 %1 帧 · timebase − Header 最大偏差 %2%3 s")
+                    .arg(check.at("checked").get<u64>())
+                    .arg(delta > 0 ? "+" : "").arg(delta, 0, 'f', 9);
+    bool raw = check.at("original_scan_mismatch") != 0;
+    bool header = check.at("header_scan_mismatch") != 0;
+    bool mismatch = basis == LivoxBasis::Header ? header : raw;
+    warning = check.at("timebase_header_mismatch") != 0 || mismatch;
+    if (mismatch && !header)
+        return hint + " · 基准异常，建议 ROS Header";
+    if (mismatch && !raw)
+        return hint + " · 基准异常，建议原始 timebase";
+    if (mismatch)
+        return hint + " · 与帧时间相差超过 1 s，请检查映射";
+    return warning ? hint + " · 所选基准与帧时间偏差在 1 s 内" : hint;
+}
 struct TaskMeter {
     QMutex mutex;
     QString stage;
@@ -1056,9 +1083,25 @@ class Studio : public QWidget {
     }
     void budget(bool exporting) {
         auto plan = current();
+        auto s = src;
+        for (const auto &c : plan.at("channels")) {
+            if (!c.at("enabled") || s->find(c.at("topic"), c.at("type"),
+                                            c.value("stream_key", "")).kind != Kind::Livox)
+                continue;
+            task("抽查 Livox 逐点时间基准…",
+                 [=](Result &r) { r.info = previewLivox(*s, plan); },
+                 [=](Result r) {
+                     message->setText("Livox 时间基准抽查完成");
+                     exportSheet(exporting, plan, r.info);
+                 });
+            return;
+        }
+        exportSheet(exporting, plan, Json::object());
+    }
+    void exportSheet(bool exporting, const Json &plan, const Json &previews) {
         auto m = plan;
         auto s = src;
-        auto d = surface("导出数据集", 680, 726);
+        auto d = surface("导出数据集", 680, previews.empty() ? 726 : 835);
         d->setObjectName("exportDraft");
         auto form = d->body;
         auto header = new QHBoxLayout;
@@ -1128,6 +1171,8 @@ class Studio : public QWidget {
         form->addWidget(channels);
         QVector<QCheckBox *> list;
         QMap<QString, QCheckBox *> rotations;
+        QMap<QString, skin::Combo *> bases;
+        QMap<QString, QCheckBox *> includes;
         for (auto &c : m.at("channels"))
             if (c.at("enabled")) {
                 auto check = new QCheckBox("  " + q(c.at("id")));
@@ -1148,6 +1193,8 @@ class Studio : public QWidget {
                 cells->addWidget(check, list.size() / 2, list.size() % 2);
                 if (type == "imu")
                     rotations.insert(id, imuAxisOption(*s, c.at("topic").get<string>(), id, check));
+                if (previews.contains(id.toStdString()))
+                    includes.insert(id, check);
                 list << check;
             }
         if (!rotations.isEmpty()) {
@@ -1162,6 +1209,34 @@ class Studio : public QWidget {
             }
             cells->addWidget(skin::muted("勾选后，加速度和角速度的 X 不变，Y、Z 取反。仅影响本次导出。"),
                              row, 0, 1, 2);
+        }
+        for (auto it = includes.cbegin(); it != includes.cend(); ++it) {
+            auto id = it.key();
+            auto preview = previews.at(id.toStdString());
+            auto box = new skin::Combo;
+            bases.insert(id, box);
+            box->setObjectName("livoxBasis_" + id);
+            box->addItems({livoxLabel(LivoxBasis::Original), livoxLabel(LivoxBasis::Header)});
+            box->setCurrentIndex(preview.at("check").at("basis") == "header" ? 1 : 0);
+            box->setToolTip("逐点时间 = 所选基准 + offset_time。帧时间不变，原始 timebase 可还原。");
+            auto row = cells->rowCount();
+            cells->addWidget(skin::text("Livox 逐点时间基准 · " + id, "field"), row, 0);
+            cells->addWidget(box, row, 1);
+            auto hint = skin::muted("");
+            hint->setTextFormat(Qt::PlainText);
+            hint->setToolTip("抽查全通道首、中、末帧，偏差超过 1 s 时提醒。导出报告按所选区间逐帧统计。");
+            cells->addWidget(hint, row + 1, 0, 1, 2);
+            auto refresh = [=](int k) {
+                bool warn;
+                hint->setText(livoxHint(preview, k ? LivoxBasis::Header : LivoxBasis::Original, warn));
+                hint->setStyleSheet(warn ? "color:#ffb65c;" : "");
+            };
+            connect(box, &QComboBox::currentIndexChanged, d, refresh);
+            refresh(box->currentIndex());
+            box->setEnabled(it.value()->isChecked());
+            hint->setVisible(it.value()->isChecked());
+            connect(it.value(), &QCheckBox::toggled, box, &QWidget::setEnabled);
+            connect(it.value(), &QCheckBox::toggled, hint, &QWidget::setVisible);
         }
         auto title = new QHBoxLayout;
         form->addLayout(title);
@@ -1231,6 +1306,20 @@ class Studio : public QWidget {
             for (auto it = rotations.cbegin(); it != rotations.cend(); ++it)
                 if (it.value()->isEnabled() && it.value()->isChecked())
                     frdToFlu.insert(it.key().toStdString());
+            LivoxBases livox;
+            QString timeSummary;
+            for (auto it = bases.cbegin(); it != bases.cend(); ++it) {
+                if (!it.value()->isEnabled())
+                    continue;
+                auto id = it.key().toStdString();
+                auto basis = it.value()->currentIndex() ? LivoxBasis::Header : LivoxBasis::Original;
+                livox[id] = basis;
+                bool warning;
+                auto hint = livoxHint(previews.at(id), basis, warning);
+                timeSummary += "\n" + it.key() + "  逐点时间 = " + livoxLabel(basis) + " + offset_time";
+                if (warning)
+                    timeSummary += "\n注意 · " + hint;
+            }
             int n = samples->value();
             auto index = s == committed ? analysisIndex : nullptr;
             auto sourceId = s == committed ? identity : QByteArray();
@@ -1290,9 +1379,19 @@ class Studio : public QWidget {
                                        .arg(q(c.at("fallback")));
                     for (const auto &id : frdToFlu)
                         summary += "\n" + q(id) + "  前右下 → 前左上（加速度、角速度 Y/Z 取反）";
+                    summary += timeSummary;
                     summary += "\n含时间块表，不含元数据、文件头尾、目录和对齐。封存时另需负载暂存空间。";
                     message->setText(r.hit ? "容量估算已复用" : "容量估算已完成");
 #ifdef STUDIO_UI_TEST
+                    if (viewOnly && qEnvironmentVariableIsSet("STUDIO_LIVOX_TIME")) {
+                        QFile result(testDir + "/preview.json");
+                        require(result.open(QIODevice::WriteOnly), "Livox preview");
+                        result.write(QByteArray::fromStdString(previews.dump()));
+                        qInfo().noquote() << timeSummary;
+                        closeSurface();
+                        write(testDir + "/livox.sbin", ids, j.at("selection"), frdToFlu, livox);
+                        return;
+                    }
                     if (viewOnly && qEnvironmentVariableIsSet("STUDIO_IMU_AXES")) {
                         closeSurface();
                         write(testDir + "/axes.sbin", ids, j.at("selection"), frdToFlu);
@@ -1342,7 +1441,7 @@ class Studio : public QWidget {
                     if (disk.isReady() && disk.bytesAvailable() >= 0)
                         valid(u64(disk.bytesAvailable()) >= bytes, "可用空间小于估算容量");
                     closeSurface();
-                    write(file, ids, j.at("selection"), frdToFlu);
+                    write(file, ids, j.at("selection"), frdToFlu, livox);
                 });
         };
         button(controls, "容量估算", [=] { submit(false); })->setObjectName("small");
@@ -1353,6 +1452,26 @@ class Studio : public QWidget {
         save->setObjectName("export");
 #ifdef STUDIO_UI_TEST
         QTimer::singleShot(70, d, [=] {
+            if (viewOnly && qEnvironmentVariableIsSet("STUDIO_LIVOX_TIME")) {
+                auto how = qEnvironmentVariable("STUDIO_LIVOX_TIME");
+                auto id = qEnvironmentVariable("STUDIO_LIVOX_ID", "lidar1");
+                auto box = bases.value(id);
+                require(box && box->count() == 2 && box->isEnabled(), "Livox selector missing");
+                includes[id]->click();
+                require(!box->isEnabled(), "deselected Livox selector active");
+                includes[id]->click();
+                if (how == "header" || how == "timebase")
+                    box->setCurrentIndex(how == "header" ? 1 : 0);
+                if (how == "skip")
+                    includes[id]->click();
+                if (!s->sbin)
+                    choice->setCurrentIndex(qEnvironmentVariableIntValue("STUDIO_LIVOX_COMPRESS"));
+                first->setText(qEnvironmentVariable("STUDIO_LIVOX_START"));
+                last->setText(qEnvironmentVariable("STUDIO_LIVOX_END"));
+                d->grab().save(testDir + "/livox.png");
+                save->click();
+                return;
+            }
             if (viewOnly && qEnvironmentVariableIsSet("STUDIO_IMU_AXES")) {
                 auto how = qEnvironmentVariable("STUDIO_IMU_AXES");
                 auto box = rotations.value("imu0");
@@ -2196,7 +2315,8 @@ class Studio : public QWidget {
                     return;
                 }
                 if (viewOnly && (qEnvironmentVariableIsSet("STUDIO_ESTIMATE_TEST") ||
-                                 qEnvironmentVariableIsSet("STUDIO_IMU_AXES"))) {
+                                 qEnvironmentVariableIsSet("STUDIO_IMU_AXES") ||
+                                 qEnvironmentVariableIsSet("STUDIO_LIVOX_TIME"))) {
                     QTimer::singleShot(100, this, [this] { budget(true); });
                     return;
                 }
@@ -3672,8 +3792,10 @@ class Studio : public QWidget {
         receiptPath = QFileInfo(path).absoluteFilePath();
         receipt = info;
 #ifdef STUDIO_UI_TEST
-        if (viewOnly && qEnvironmentVariableIsSet("STUDIO_IMU_AXES")) {
-            QFile result(testDir + "/axes.json");
+        if (viewOnly && (qEnvironmentVariableIsSet("STUDIO_IMU_AXES") ||
+                         qEnvironmentVariableIsSet("STUDIO_LIVOX_TIME"))) {
+            QFile result(testDir + (qEnvironmentVariableIsSet("STUDIO_LIVOX_TIME") ?
+                                        "/livox.json" : "/axes.json"));
             require(result.open(QIODevice::WriteOnly), "IMU receipt");
             result.write(QByteArray::fromStdString(info.dump()));
             QCoreApplication::exit(0);
@@ -3688,6 +3810,9 @@ class Studio : public QWidget {
                            .arg(QLocale().formattedDataSize(bytes))
                            .arg(info.at("elapsed_ms").get<double>() / 1000., 0, 'f', 2)
                            .arg(q(info.at("output")));
+        for (const auto &c : info.at("channels"))
+            if (c.contains("livox_time") && c.at("livox_time").at("effective_scan_mismatch") != 0)
+                summary += "  ·  " + q(c.at("id")) + " 逐点基准与帧时间偏差超过 1 s，请查看报告";
         if (!recorded) summary+="    ·    历史记录保存失败";
         message->setText(summary);
         message->setToolTip(summary);
@@ -3716,6 +3841,7 @@ class Studio : public QWidget {
             subtitle += QString("    ·    %1 MiB/s").arg(bytes / 1048576. / elapsed, 0, 'f', 2);
         box->addWidget(new QLabel(subtitle));
         auto &channels = receipt.at("channels");
+        QStringList timing;
         auto table = new QTableWidget(int(channels.size()), 10);
         table->setHorizontalHeaderLabels({"通道", "输入", "写入", "过滤", "压缩帧", "处理方式",
                                           "原负载 B", "存储 B", "起始 ns", "结束 ns"});
@@ -3735,6 +3861,18 @@ class Studio : public QWidget {
                             : !reason.empty()                         ? "保留原帧 · " + q(reason)
                             : channel.value("compressed", "0") == "0" ? "原样"
                                                                       : "无损";
+                    if (channel.contains("livox_time")) {
+                        const auto &check = channel.at("livox_time");
+                        value += " · " + livoxLabel(check.at("basis") == "header" ?
+                                                     LivoxBasis::Header : LivoxBasis::Original);
+                        timing << QString("%1 · 检查 %2 帧，原始 timebase 与 Header 超差 %3 帧，"
+                                          "Header 无效 %4 帧，所选基准与帧时间超差 %5 帧")
+                                      .arg(q(channel.at("id")))
+                                      .arg(check.at("checked").get<u64>())
+                                      .arg(check.at("timebase_header_mismatch").get<u64>())
+                                      .arg(check.at("invalid_header").get<u64>())
+                                      .arg(check.at("effective_scan_mismatch").get<u64>());
+                    }
                 } else
                     value =
                         channel.contains(key) && channel[key].is_string() ? q(channel[key]) : "—";
@@ -3751,6 +3889,8 @@ class Studio : public QWidget {
             table->setColumnWidth(col, std::min(330, table->columnWidth(col) + 28));
         table->horizontalHeader()->setStretchLastSection(true);
         box->addWidget(table);
+        if (!timing.isEmpty())
+            box->addWidget(skin::muted("Livox 逐点时间（超差阈值 1 s）\n" + timing.join("\n")));
         auto note =
             new QLabel("负载字节不含文件头和索引。原负载裁剪会保留源文件已有的压缩和损失。");
         note->setWordWrap(true);
@@ -3772,7 +3912,7 @@ class Studio : public QWidget {
         dlg.exec();
     }
     void write(QString file, Json selection = nullptr, Json bounds = nullptr,
-               std::set<string> frdToFlu = {}) {
+               std::set<string> frdToFlu = {}, LivoxBases livox = {}) {
         if (file.isEmpty())
             return;
         auto s = src;
@@ -3797,7 +3937,7 @@ class Studio : public QWidget {
                 frdToFlu.empty() ? "按存储负载裁剪…" : "裁剪并转换 IMU 坐标系…",
                 [=](Result &r) {
                     r.info = clip(*s->sbin, pathOf(file), ids.get<vector<string>>(), range,
-                                  s->cancel, r.report, {}, frdToFlu);
+                                  s->cancel, r.report, {}, frdToFlu, livox);
                 },
                 [=](Result r) { completeWrite(r.info, file); });
             return;
@@ -3823,12 +3963,13 @@ class Studio : public QWidget {
                                   {"format", "slambin.v1.2"},
                                   {"channels", ids},
                                   {"compression", policy}},
-                                 pathOf(file), m, range, r.report, frdToFlu, index.get());
+                                 pathOf(file), m, range, r.report, frdToFlu, index.get(), livox);
             },
             [=](Result r) {
                 completeWrite(r.info, file);
 #ifdef STUDIO_UI_TEST
-                if (viewOnly && qEnvironmentVariableIsSet("STUDIO_IMU_AXES"))
+                if (viewOnly && (qEnvironmentVariableIsSet("STUDIO_IMU_AXES") ||
+                                 qEnvironmentVariableIsSet("STUDIO_LIVOX_TIME")))
                     return;
                 grab().save(testDir + "/export.png");
                 showReceipt->click();

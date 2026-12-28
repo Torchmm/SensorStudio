@@ -411,3 +411,10 @@ Windows 本地预览包 SensorStudio-Windows-Smooth 已核对主程序与 Releas
 - `tools/stage-win.ps1` 在复制 DLL 前创建 `Release` 和 `platforms`、`imageformats`、`styles`。遇到同名文件立即停止并报告路径。脚本使用带 BOM 的 UTF-8，兼容 Windows PowerShell 5.1 的中文报错。
 - Windows PowerShell 5.1 和 PowerShell 7.6 分别在含中文、空格的路径上验证。首次部署各复制 36 个 DLL 和 5 个 SDK 程序，重复部署后所有文件哈希一致。用文件占用 `Release` 时，两版均按预期报错，原文件哈希不变。
 - 隔离 PATH 后，两份部署均读回 SlamBin 1.2 样本的 397 条 IMU、80 帧图像和 40 帧点云。样本检查、独立 SDK 13/13 和消费端 6/6 通过，见[回归记录](evidence/stage-win-readback.log)。S12 的干净主机验证仍待完成。
+
+### Windows 实测 · Livox 逐点时间基准
+
+- 导出数据集时，ROS 1、ROS 2 的 Livox CustomMsg 和已有 SlamBin 的 Livox 通道均可单独选择原始 timebase 或 ROS Header。默认保留已有模式。Header 模式按帧写入有效基准并保留原始值，重新打开可恢复。未改帧时间、逐点偏移、点云编码和 SDK 读取接口。
+- 导出界面后台抽查首、中、末帧。写入时逐帧统计原始 timebase 与 Header、所选基准与帧时间的偏差，阈值为严格大于 1 秒。缺失、负数或不安全的 Header 不能用于逐点基准。混合基准的同名通道合并时会拒绝。见[时间用例](evidence/livox-time.log)。
+- [现场数据](evidence/livox-field.log)分别从 ROS 1 录包和已有 1.2 文件导出前 3 秒。30 帧原始基准均比 Header 晚约 37 秒。改用 Header 后基准超差 0 帧。两个入口导出的点云存储字节、帧时间、原序号和原始 timebase 一致。
+- Windows x64 Release [完整测试](evidence/livox-windows.log) 38/38、[独立 SDK](evidence/livox-sdk.log) 13/13、[包外消费者](evidence/livox-consumer.log) 6/6 通过。使用正常 Windows 临时目录，令 `QT_FORCE_STDERR_LOGGING=1` 供 Qt 日志断言读取。另测 [125% 和 150% 缩放](evidence/livox-scale.log)与[便携包依赖](evidence/livox-dlls.log)。此版本未新增 Ubuntu 实测。

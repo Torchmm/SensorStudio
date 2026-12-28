@@ -95,7 +95,7 @@ Json mergeJob(const Path &spec, Cancel stop) {
             auto &c = channel(i);
             valid(c.kind == base.kind, "incompatible encoding: " + id);
             for (auto key : {"source_topic", "source_type", "time_source", "source_encoding",
-                             "mapping", "compression", "losses", "imu_frame"})
+                             "mapping", "compression", "losses", "imu_frame", "livox_point_time_base"})
                 valid(c.meta.value(key, Json()) == meta.value(key, Json()),
                       "incompatible " + string(key) + ": " + id);
             auto view = inputs[i].db.query({id});

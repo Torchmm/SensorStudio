@@ -3,7 +3,7 @@ A01,以上两份 Bag，分别打开目录、metadata.yaml、单卷,列表取自�
 A02,新增未知 topic、缺少自定义定义、同名异型、空通道,真实展示、区分来源、按原因禁用，其他通道仍可导入。,PASS,Windows x64 MSVC 19.44,docs/evidence/regression.log,新增未知定义、同名异型、空通道及独立可用流
 A03,冲突别名、单通道选择、反选、搜索后全选、重载模板,输出集合完全符合操作。更改 point_step 或 time 类型后旧模板进入待确认。,PASS,Windows x64 MSVC 19.44,docs/evidence/workflow-final.log,保留 Qt 冲突、模板与筛选测试。新增文本列映射、无表头反序、重复拒绝、ROS 图像布局约束，见 mapping-core.log、workflow-extra.log。
 A04,编造大端、未对齐字段、count > 1、行尾填充、越界和截断,正常样本逐字段正确，坏帧返回具名错误且程序不崩溃。,PASS,Windows x64 MSVC 19.44,docs/evidence/regression.log,大端 CDR、未对齐、count、组织点云、截断和越界
-A05,缺时间、时间为零、多时钟域、同时间不同消息、负数、溢出,不擅自替换或去重。精度、稳定排序、缺失标志和拒绝原因正确。,PASS,Windows x64 MSVC 19.44,docs/evidence/final.log,writer 与 edge_cases 覆盖可选时间、零、负数、冲突、重复和溢出 1.2 重复、负数、回跳和极值见 v12-final.log。
+A05,缺时间、时间为零、多时钟域、同时间不同消息、负数、溢出,不擅自替换或去重。精度、稳定排序、缺失标志和拒绝原因正确。,PASS,Windows x64 MSVC 19.44,docs/evidence/final.log,writer 与 edge_cases 覆盖可选时间、零、负数、冲突、重复和溢出 1.2 重复、负数、回跳和极值见 v12-final.log。Livox 逐通道选择、原始值恢复、无效 Header 拒绝和超差计数见 docs/evidence/livox-time.log，现场读回见 docs/evidence/livox-field.log。
 A06,真实采样缺口与乱序，分别按 Header 和 record 分析,满足 §11.2 两套结果。事件定位读取同一 ordinal，前后原样展示。,PASS,Windows x64 MSVC 19.44,docs/evidence/detail-ui.log,时间域与源序号见 range-core.log、speed-rows.log。缓存与报告回归通过，选区与全段指标对照、单帧直方图见 detail-ui.log。
 A07,工具包参考文件 → SDK，产品导出 → Python 参考校验,双向互读。移走原 Bag 和缓存后重新打开，消息仍可查。,PASS,Windows x64 MSVC 19.44,docs/evidence/demo.log,两个输入全量和裁剪经 Python 逐条核对，独立消费者只接收 sbin 1.2 互读与现场 61680 条核对见 v12-installed.log 和 v12-field.log。IMU 前右下转前左上逐条对照现场 56069 条，SDK 全部读回，见 imu-axes-field.log。现场无损归档提升见 io-before.log、io-final.log，SDK 独立读回见 io-package.log。
 A08,PNG、JPEG、16 位、Bayer、坏图、非连续序列、同名时间,无损像素/压缩负载正确，不能误算填充，不能覆盖同名帧。,PASS,Windows x64 MSVC 19.44,docs/evidence/images.log,已核对 JPEG、PNG、Mono16、Bayer、非连续时间、同时间、损坏拒绝和填充

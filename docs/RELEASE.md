@@ -2,7 +2,11 @@
 
 本次从 M0 顺序推进到 M9。核心导入、映射、转换、校验和独立读回已运行。验收矩阵 30 项中 24 项通过，4 项受阻，2 项未完成全部验证。当前仅供本地试用。
 
-当前包为 SensorStudio-Windows-FastIO。请从新版 bin 目录启动 sensorstudio_gui.exe。旧包保留在原目录。
+当前包为 SensorStudio-Windows-LivoxTime。请从新版 bin 目录启动 sensorstudio_gui.exe。旧包保留在原目录。
+
+## Livox 逐点时间基准
+
+在“导出数据集 → 导出通道”中，Livox 可逐通道选择原始 timebase 或 ROS Header。导出前抽查首中末帧，导出报告统计选区内逐帧偏差。原始数据只读，Header 模式另存每帧的原始基准，支持重新导出还原。详细行为见[操作指南](GUIDE.md)。
 
 ## 导入和导出提速
 

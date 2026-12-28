@@ -48,6 +48,12 @@ N 为 1 至 4096。ID 匹配 `[A-Za-z][A-Za-z0-9_]{0,30}` 且忽略大小写唯�
 
 按时间查询采用左闭右开区间。单传感器在其时间索引上执行二分定位，多路在全局时间索引上执行二分定位并按槽过滤。按原 ordinal 读取用源序索引二分。按行读取直接寻址。IMU 源序可与物理顺序不同，不允许用首条偏移加 56 倍行号推导其他样本地址。每条索引开销仍为 112 B，另有 48 + 56K B 时间块目录。
 
+### Livox 逐点时间来源
+
+类型 4 源序索引偏移 56 的 timebase 是逐点时间计算使用的基准。读取器按 `timebase + offset_time` 计算绝对纳秒，布局的 `point_time` 仍为 `["offset_time","ns","timebase"]`。未标记的文件使用设备原始值。
+
+SensorStudio 允许逐通道显式选择 ROS Header。此时通道元数据 `livox_point_time_base` 为 `"header"`，每帧索引中的 timebase 等于该帧非负的 header_ns。逐帧布局 `livox_original_timebase_ns` 以十进制字符串保留原始 uint64 值，按 ordinal 应用 overrides 后读取。切回设备时间时恢复原值并移除这两项。两种模式不改动 selected_ns、header_ns、record_ns、点偏移和索引顺序。合并同名通道时要求来源模式一致。
+
 ## 5　编码、完整性与迁移
 
 沿用 [1.1 的源序标志、元数据、单帧编码和损失策略](SlamBin_v1.1.md)。类型 2 另支持 codec 和 encoding 同为 nv12，存储 stride_y × height 字节的 Y 后接 stride_uv × (height / 2) 字节的交错 UV，保留行填充和 ORBVI 组元数据。宽高为正偶数，两个步长均不小于宽。每条 CRC 对实际存储字节计算，单传感器 CRC 按源序计算，块 CRC 按磁盘顺序计算。

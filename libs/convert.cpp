@@ -1,5 +1,6 @@
 #include "codecs.hpp"
 #include "imu_axes.hpp"
+#include "livox_time.hpp"
 #include <slambin/writer.hpp>
 #include <queue>
 #include <chrono>
@@ -20,6 +21,8 @@ struct Stream {
     u64 index = 0, written = 0;
     bool jxl = false, rotateImu = false;
     u64 compressed = 0, rawBytes = 0, storedBytes = 0;
+    LivoxBasis basis = LivoxBasis::Original;
+    LivoxCheck timing;
     string fallback;
     std::optional<ns> low, high;
     auto key() const {
@@ -65,7 +68,8 @@ ChunkLimits chunkLimits(const Json &config) {
     return limits;
 }
 Json convert(Source &s, Json job, Path output, const Json &map, const Json &range,
-             Progress progress, const std::set<string> &frdToFlu, const AnalysisIndex *index) try {
+             Progress progress, const std::set<string> &frdToFlu, const AnalysisIndex *index,
+             const LivoxBases &livox) try {
     auto start = std::chrono::steady_clock::now();
     checkjob(job);
     auto config = job.value("compression", profile("archive"));
@@ -82,6 +86,8 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
                   return c.at("id") == id && c.at("kind") == "imu";
               }), "未选中或不是 IMU 通道 " + id);
     }
+    for (const auto &item : livox)
+        valid(wanted.count(item.first), "未选中 Livox 通道 " + item.first);
     std::set<string> clocks;
     for (auto &c : enabled)
         clocks.insert(c.at("clock_id").get<string>());
@@ -197,6 +203,12 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
                      {"losses", Json::array()},
                      {"preset", preset},
                      {"compression", config}};
+        auto basis = LivoxBasis::Original;
+        if (auto it = livox.find(id); it != livox.end()) {
+            valid(t.kind == Kind::Livox, "不是 Livox 通道 " + id);
+            basis = it->second;
+            markBasis(meta, basis);
+        }
         bool rotateImu = frdToFlu.count(id) != 0;
         if (rotateImu)
             markFluAxes(meta);
@@ -206,6 +218,7 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
         if (origin)
             meta["origin_ns"] = to_string(*origin);
         streams.push_back({&t, c, writer.add(id, trial ? Kind::Jxl : t.kind, std::move(meta))});
+        streams.back().basis = basis;
         streams.back().jxl = trial;
         streams.back().rotateImu = rotateImu;
     }
@@ -315,6 +328,11 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
             require(!low || f.time == stamps.at(&t)->at(row),
                     "source timestamp changed during conversion");
             valid(f.timed, "文件无明确时间，需确认时间来源");
+            if (t.kind == Kind::Livox) {
+                st.timing.observe(row, f.time, f.header, f.base.value());
+                if (st.basis == LivoxBasis::Header)
+                    f.base = exportBase(st.basis, st.cfg.at("id"), row, f.header, *f.base, f.layout);
+            }
             if (st.rotateImu) {
                 rotateImuFrdToFlu(f.data);
                 rotateImuLayout(f.layout);
@@ -381,6 +399,8 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
              {"filtered", to_string(st.index - st.written)},
              {"first_ns", st.low ? Json(to_string(*st.low)) : Json(nullptr)},
              {"last_ns", st.high ? Json(to_string(*st.high)) : Json(nullptr)}});
+        if (st.topic->kind == Kind::Livox)
+            report["channels"].back()["livox_time"] = st.timing.report(st.basis);
         if (st.rotateImu)
             markFluAxes(report["channels"].back());
     }
@@ -396,13 +416,16 @@ Json convert(Source &s, Json job, Path output, const Json &map, const Json &rang
     throw Error(5, "write", e.what());
 }
 Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Json &range,
-          Cancel stop, Progress progress, ChunkLimits limits, const std::set<string> &frdToFlu) {
+          Cancel stop, Progress progress, ChunkLimits limits, const std::set<string> &frdToFlu,
+          const LivoxBases &livox) {
     auto start = std::chrono::steady_clock::now();
     valid(!ids.empty(), "no selection");
     std::set<string> wanted(ids.begin(), ids.end());
     valid(wanted.size() == ids.size(), "duplicate channel");
     for (const auto &id : frdToFlu)
         valid(wanted.count(id), "未选中 IMU 通道 " + id);
+    for (const auto &item : livox)
+        valid(wanted.count(item.first), "未选中 Livox 通道 " + item.first);
     ns origin = INT64_MAX;
     string clock;
     for (auto &c : db.channels())
@@ -438,6 +461,15 @@ Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Js
     for (auto &c : db.channels())
         if (wanted.erase(c.id)) {
             auto meta = c.meta;
+            LivoxCheck timing;
+            auto basis = LivoxBasis::Original;
+            if (c.kind == Kind::Livox)
+                basis = storedBasis(c.meta);
+            if (auto it = livox.find(c.id); it != livox.end()) {
+                valid(c.kind == Kind::Livox, "不是 Livox 通道 " + c.id);
+                basis = it->second;
+                markBasis(meta, basis);
+            }
             bool rotateImu = frdToFlu.count(c.id) != 0;
             if (rotateImu) {
                 valid(c.kind == Kind::Imu, "不是 IMU 通道 " + c.id);
@@ -464,6 +496,14 @@ Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Js
                     rotateImuLayout(layout);
                     w.append(slot, {r.ordinal, r.t, r.header_ns, r.record_ns, r.timebase},
                              data.data(), data.size(), layout);
+                } else if (c.kind == Kind::Livox) {
+                    auto layout = r.layout();
+                    auto original = originalBase(r, layout);
+                    timing.observe(r.ordinal, r.t, r.header_ns, original);
+                    auto base = exportBase(basis, c.id, r.ordinal, r.header_ns, original, layout);
+                    auto b = r.stored();
+                    w.append(slot, {r.ordinal, r.t, r.header_ns, r.record_ns, base},
+                             b.data(), b.size, layout, r.codec() == "shuffle+zstd");
                 } else
                     w.appendStored(slot, r);
                 ++kept;
@@ -478,6 +518,8 @@ Json clip(const Reader &db, const Path &out, const vector<string> &ids, const Js
                                 {"payload_after", to_string(bytes)},
                                 {"first_ns", first ? Json(to_string(*first)) : Json(nullptr)},
                                 {"last_ns", last ? Json(to_string(*last)) : Json(nullptr)}});
+            if (c.kind == Kind::Livox)
+                channels.back()["livox_time"] = timing.report(basis);
             if (rotateImu)
                 markFluAxes(channels.back());
         }
