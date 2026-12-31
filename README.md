@@ -2,6 +2,8 @@
 
 基于 C++17、Qt 6 Widgets 和 CMake 的多传感器数据工作台。支持导入 ROS 1 Bag、ROS 2 SQLite3 和独立传感器文件，映射话题、联动浏览、分析时间质量、比较压缩效果并导出 SlamBin 1.2。独立 C++ SDK 提供 Reader、Writer、Replay 和算法适配接口。
 
+![SensorStudio 数据浏览界面，联动显示三维点云、相机画面、IMU 曲线和多通道时间轴](docs/images/sensorstudio-workbench.png)
+
 [使用指南](docs/GUIDE.md) · [SDK](sdk/README.md) · [实测与限制](docs/RELEASE.md) · [验收矩阵](docs/ACCEPTANCE.csv) · [开发进度](docs/PROGRESS.md)
 
 支持 ORBVI-4P 的 ROS 2 `orbvi_usb_msgs/msg/ImageGroup`，可直接导入四路 NV12 与 IMU、按组分析和转为 .sbin。参见 [映射模板](examples/orbvi.yaml) 及 [独立 C++ 四目示例](sdk/examples/orbvi.cpp)。启用 STUDIO_ROS_EXPORT_TESTS 后运行 `ctest --preset windows -R orbvi --output-on-failure`。可设置 ORBVI_MSG_DIR 指向驱动的 orbvi_usb_msgs/msg 目录，使用上游定义生成 CDR 测试包。此测试不需要设备。
